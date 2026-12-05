@@ -1,4 +1,5 @@
 import os
+import sys
 import glob
 import argparse
 import numpy as np
@@ -6,6 +7,17 @@ from PIL import Image, ImageEnhance, ImageFilter
 
 INPUT_FOLDER = "./tailfin"       # folder of source .webp tail logos, named by IATA code
 OUTPUT_FOLDER = "./icons"        # where the converted 8x8 .gif files go
+MODES = ("emblem", "fin", "tight")
+
+
+def _check_mode(mode):
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {', '.join(MODES)}, got {mode!r}")
+
+
+def _check_size(size):
+    if isinstance(size, bool) or not isinstance(size, int) or size < 1:
+        raise ValueError(f"size must be a positive integer, got {size!r}")
 
 
 def erode(a, k):
@@ -38,6 +50,7 @@ def erode(a, k):
 
 def convert(path, out_path, mode="emblem", size=8):
     """Converts a source tail logo (.webp) into an NxN GIF icon at out_path."""
+    _check_size(size)
     render(prepare(path, mode), out_path, size)
 
 
@@ -53,6 +66,7 @@ def prepare(path, mode="emblem"):
       - 'fin':    Smart tailfin. Preserves the full tailfin shape while trimming empty margins and centering.
       - 'tight':  Strict bounding box crop of non-transparent content.
     """
+    _check_mode(mode)
     img = Image.open(path).convert("RGBA")
     arr = np.array(img)
     alpha = arr[:, :, 3]
@@ -112,6 +126,7 @@ def prepare(path, mode="emblem"):
 
 def render(flat, out_path, size=8):
     """Scales a prepare()d logo to a size x size GIF (path or file object)."""
+    _check_size(size)
     # 4. Aspect-ratio preserving target dimensions (fit within size x size max)
     w, h = flat.size
     scale = min(size / w, size / h)
@@ -144,30 +159,40 @@ def render(flat, out_path, size=8):
 
 def main():
     parser = argparse.ArgumentParser(description="Convert tailfin logos to 8x8 AWTRIX icons.")
-    parser.add_argument("--mode", choices=["emblem", "fin", "tight"], default="emblem",
+    parser.add_argument("--mode", choices=MODES, default="emblem",
                         help="Cropping mode: 'emblem' (zoomed logo mark, default), 'fin' (full tailfin), 'tight' (tight crop)")
     parser.add_argument("--input", default=INPUT_FOLDER, help="Input directory containing .webp files")
     parser.add_argument("--output", default=OUTPUT_FOLDER, help="Output directory for generated .gif icons")
     parser.add_argument("--size", type=int, default=8, help="Target icon size in pixels (square), default 8")
+    parser.add_argument("--allow-empty", action="store_true", help="Exit 0 when the input folder has no .webp files")
     args = parser.parse_args()
+    if args.size < 1:
+        parser.error("--size must be at least 1")
 
+    sources = sorted(glob.glob(os.path.join(args.input, "*.webp")))
+    if not sources:
+        print(f"No .webp files in {args.input}")
+        return 0 if args.allow_empty else 1
     os.makedirs(args.output, exist_ok=True)
     suffix = "_logo" if args.size == 8 else f"_logo{args.size}"
     print(f"Starting batch conversion (Mode: {args.mode}, Size: {args.size}x{args.size})...")
-    converted = 0
-    for path in sorted(glob.glob(os.path.join(args.input, "*.webp"))):
+    converted, failed = 0, []
+    for path in sources:
         filename = os.path.basename(path)
         iata = os.path.splitext(filename)[0].lower()
         out_path = os.path.join(args.output, f"{iata}{suffix}.gif")
         try:
             convert(path, out_path, mode=args.mode, size=args.size)
-            print(f"OK  {filename} -> {iata}_logo.gif")
+            print(f"OK  {filename} -> {os.path.basename(out_path)}")
             converted += 1
         except Exception as e:
-            print(f"FAIL {filename}: {e}")
-    print(f"Done! Converted {converted} icons into {args.output}")
+            print(f"FAIL {filename}: {e}", file=sys.stderr)
+            failed.append(filename)
+    print(f"Done! Converted {converted} icons into {args.output}"
+          + (f"; {len(failed)} failed: {', '.join(failed)}" if failed else ""))
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
 

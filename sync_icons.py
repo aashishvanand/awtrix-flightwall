@@ -31,7 +31,9 @@ Usage:
 Any row in the workflow's `missing_tailfin` to-do table whose airline now has
 a logo here (same ICAO-then-IATA rule as Lookup Icon) is removed afterwards.
 
-Reads `n8n` (API key) and `n8nurl` from .env. Every write also exports the
+Reads `n8n` (API key) and `n8nurl` from .env. Plain http:// to anything but
+localhost is refused unless .env also has n8nAllowHttp=1; redirects are never
+followed, so the key can't be forwarded elsewhere. Every write also exports the
 whole table to airline_icons.backup.json (gitignored -- the logos are
 third-party trademarks).
 """
@@ -44,6 +46,8 @@ import ipaddress
 import json
 import os
 import sys
+import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -70,6 +74,11 @@ RAW565 = {"icon24"}
 MAX_ICON_B64 = 6000
 # Concurrent n8n API writes (row upserts / deletes).
 API_WORKERS = 6
+# Retries for transient failures (connection errors, 429, 5xx) on requests
+# that are safe to repeat.
+API_RETRIES = 3
+RETRY_STATUS = {429, 500, 502, 503, 504}
+PAGE_LIMIT = 250
 
 
 # --- n8n ---------------------------------------------------------------------
@@ -85,40 +94,86 @@ def _is_local(host):
 
 @functools.cache
 def load_env():
+    path = os.path.join(HERE, ".env")
+    if not os.path.exists(path):
+        raise SystemExit(f"No .env next to {os.path.basename(__file__)} -- see README (.env section)")
     env = {}
-    with open(os.path.join(HERE, ".env"), encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
                 env[k.strip()] = v.strip().strip("'\"")
-    base = env["n8nurl"] if env["n8nurl"].startswith("http") else f"http://{env['n8nurl']}"
+    missing = [k for k in ("n8n", "n8nurl") if not env.get(k)]
+    if missing:
+        raise SystemExit(f".env is missing {', '.join(missing)} -- see README (.env section)")
+    base = env["n8nurl"] if env["n8nurl"].startswith(("http://", "https://")) else f"http://{env['n8nurl']}"
     parsed = urllib.parse.urlparse(base)
     if parsed.scheme == "http" and not _is_local(parsed.hostname or ""):
         # The API key travels in a header, readable by anything on the path.
-        print(f"WARNING: n8n API key is sent over plain HTTP to {parsed.hostname}. "
-              "Use an https:// n8nurl (or localhost) in .env.", file=sys.stderr)
+        if env.get("n8nAllowHttp", "").lower() not in ("1", "true", "yes"):
+            raise SystemExit(f"Refusing to send the n8n API key over plain HTTP to {parsed.hostname}. "
+                             "Use an https:// n8nurl (or localhost), or accept the risk on a trusted "
+                             "LAN by adding n8nAllowHttp=1 to .env.")
+        print(f"WARNING: n8n API key is sent over plain HTTP to {parsed.hostname} (n8nAllowHttp=1).",
+              file=sys.stderr)
     return base.rstrip("/"), env["n8n"]
 
 
-def api(method, path, body=None, query=None):
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow redirects: urllib would resend X-N8N-API-KEY to wherever
+    the Location points, including another host or plain HTTP."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise SystemExit(f"n8n redirected {req.get_method()} {req.full_url} to {newurl} (HTTP {code}); "
+                         "refusing to follow with the API key -- fix n8nurl in .env")
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def api(method, path, body=None, query=None, retry=None):
+    """One n8n public-API call. GETs, upserts and deletes by id are retried on
+    transient failures; anything else only when retry=True."""
     base, key = load_env()
     url = f"{base}/api/v1{path}" + (f"?{urllib.parse.urlencode(query)}" if query else "")
-    req = urllib.request.Request(
-        url, method=method,
-        data=json.dumps(body).encode() if body is not None else None,
-        headers={"X-N8N-API-KEY": key, "Content-Type": "application/json"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            return json.load(resp)
-    except urllib.error.HTTPError as e:
-        raise SystemExit(f"n8n {method} {path} failed: HTTP {e.code} {e.read().decode(errors='replace')[:500]}")
+    data = json.dumps(body).encode() if body is not None else None
+    retry = method in ("GET", "DELETE") if retry is None else retry
+    for attempt in range(API_RETRIES + 1 if retry else 1):
+        if attempt:
+            time.sleep(2 ** (attempt - 1))
+        req = urllib.request.Request(url, method=method, data=data,
+                                     headers={"X-N8N-API-KEY": key, "Content-Type": "application/json"})
+        try:
+            with _opener.open(req, timeout=60) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as e:
+            with e:
+                detail = e.read().decode(errors="replace")[:500]
+            if e.code in RETRY_STATUS and attempt < API_RETRIES and retry:
+                continue
+            raise SystemExit(f"n8n {method} {path} failed: HTTP {e.code} {detail}")
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if attempt < API_RETRIES and retry:
+                continue
+            reason = getattr(e, "reason", e)
+            raise SystemExit(f"n8n {method} {path} failed: {reason} (is n8n reachable at {base}?)")
+
+
+def paginate(path):
+    """All items of a cursor-paginated n8n list endpoint."""
+    items, cursor = [], None
+    while True:
+        page = api("GET", path, query={"limit": PAGE_LIMIT, **({"cursor": cursor} if cursor else {})})
+        items += page["data"]
+        cursor = page.get("nextCursor")
+        if not cursor:
+            return items
 
 
 @functools.cache
 def list_tables():
-    return api("GET", "/data-tables", query={"limit": 250})["data"]
+    return paginate("/data-tables")
 
 
 def find_table(create):
@@ -147,14 +202,7 @@ def find_table(create):
 
 
 def read_rows(table_id):
-    rows, cursor = [], None
-    while True:
-        query = {"limit": 250, **({"cursor": cursor} if cursor else {})}
-        page = api("GET", f"/data-tables/{table_id}/rows", query=query)
-        rows += page["data"]
-        cursor = page.get("nextCursor")
-        if not cursor:
-            break
+    rows = paginate(f"/data-tables/{table_id}/rows")
     return {r["code"]: {c: r.get(c) or "" for c in COLUMNS} for r in rows}
 
 
@@ -163,7 +211,34 @@ def upsert(table_id, row):
         "filter": {"type": "and", "filters": [{"columnName": "code", "condition": "eq", "value": row["code"]}]},
         "data": row,
         "returnData": False,
-    })
+    }, retry=True)  # keyed on code, so repeating it is harmless
+
+
+def callsign_prefix(row):
+    """The ICAO prefix of an airline-style callsign (GCR7964 -> gcr), as the
+    live workflow's Missing Icon Row derives it."""
+    callsign = (row.get("flightNumber") or "").strip().upper()
+    return callsign[:3].lower() if len(callsign) > 3 and callsign[:3].isalpha() and callsign[3].isdigit() else None
+
+
+def missing_coverage(row, icaos, iatas):
+    """'covered', 'guess' or None for one missing_tailfin row.
+
+    Lookup Icon only queries the ICAO designator the feeds reported and
+    adsbdb's IATA code. Missing Icon Row falls back to the callsign prefix
+    when the feeds had no ICAO, and stores that guess in `icao` too, so an
+    `icao` equal to the callsign prefix may be a guess Lookup Icon never asks
+    for. Such a row only counts as covered through its IATA code; a match on
+    the guessed ICAO alone is reported as 'guess' and left in place."""
+    icao = (row.get("icao") or "").lower()
+    iata = (row.get("iataCode") or "").lower()
+    if iata and iata in iatas:
+        return "covered"
+    if not icao or icao not in icaos:
+        return None
+    guess = row.get("icaoGuess")
+    is_guess = (guess or "").lower() == icao if guess is not None else icao == callsign_prefix(row)
+    return "guess" if is_guess else "covered"
 
 
 def prune_missing(icon_rows, dry_run):
@@ -174,17 +249,16 @@ def prune_missing(icon_rows, dry_run):
     if not match:
         return
     table_id = match[0]["id"]
-    icaos = {r["icao"] for r in icon_rows.values() if r["icao"]}
-    iatas = {r["iata"] for r in icon_rows.values() if r["iata"]}
-    rows, cursor = [], None
-    while True:
-        query = {"limit": 250, **({"cursor": cursor} if cursor else {})}
-        page = api("GET", f"/data-tables/{table_id}/rows", query=query)
-        rows += page["data"]
-        cursor = page.get("nextCursor")
-        if not cursor:
-            break
-    covered = [r for r in rows if (r.get("icao") or "") in icaos or (r.get("iataCode") or "") in iatas]
+    icaos = {r["icao"].lower() for r in icon_rows.values() if r["icao"]}
+    iatas = {r["iata"].lower() for r in icon_rows.values() if r["iata"]}
+    rows = paginate(f"/data-tables/{table_id}/rows")
+    status = {r["id"]: missing_coverage(r, icaos, iatas) for r in rows}
+    covered = [r for r in rows if status[r["id"]] == "covered"]
+    guessed = [r for r in rows if status[r["id"]] == "guess"]
+    if guessed:
+        print(f"Kept in '{MISSING_TABLE}' (logo matches only a callsign-prefix guess the workflow "
+              f"doesn't look up; check by hand): "
+              + ", ".join(sorted(f"{r.get('airline') or '?'} ({r.get('flightNumber') or '-'})" for r in guessed)))
     if not covered:
         return
     names = ", ".join(sorted(r["airline"] or "?" for r in covered))
@@ -200,6 +274,21 @@ def prune_missing(icon_rows, dry_run):
     with ThreadPoolExecutor(API_WORKERS) as pool:
         list(pool.map(delete, covered))
     print(f"Removed from '{MISSING_TABLE}' (logo now in table): {names}")
+
+
+def write_backup(rows, path=None):
+    """Atomically write the table export, readable only by the owner."""
+    path = path or BACKUP
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".backup-", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(rows, f, indent=1)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
 
 
 # --- icons -------------------------------------------------------------------
@@ -279,7 +368,12 @@ def main():
     icao_set = {k: v.lower() for k, v in parse_pairs(args.icao, "icao").items()}
     name_set = parse_pairs(args.name, "name")
     forced = {c.strip().lower() for c in args.codes.split(",") if c.strip()}
-    unknown = (forced | set(icao_set) | set(name_set)) - set(sources) - set(rows)
+    # --codes re-converts, so it needs a source image; --icao/--name can also
+    # fix a table-only row.
+    no_source = forced - set(sources)
+    if no_source:
+        raise SystemExit(f"--codes needs a source logo in {args.input}; none for: {', '.join(sorted(no_source))}")
+    unknown = (set(icao_set) | set(name_set)) - set(sources) - set(rows)
     if unknown:
         raise SystemExit(f"No source logo or table row for: {', '.join(sorted(unknown))}")
 
@@ -359,8 +453,7 @@ def main():
     missing = [c for c in changed if final.get(c) != changed[c]]
     if missing:
         raise SystemExit(f"Table doesn't match what was written for: {', '.join(missing)}")
-    with open(BACKUP, "w", encoding="utf-8") as f:
-        json.dump([final[c] for c in sorted(final)], f, indent=1)
+    write_backup([final[c] for c in sorted(final)])
     print(f"{len(final)} rows verified; backup written to {os.path.relpath(BACKUP, HERE)}")
     prune_missing(final, dry_run=False)
 

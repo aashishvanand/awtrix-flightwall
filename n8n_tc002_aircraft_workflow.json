@@ -2,7 +2,7 @@
     "name": "Ulanzi TC002 - Aircraft Overhead",
     "nodes": [
         {
-            "id": "ea72da9e-6cd9-49a1-86da-3c0f17111cb4",
+            "id": "01d61f6b-f9b1-541d-8878-5465fc3edd83",
             "name": "Every 30s",
             "type": "n8n-nodes-base.scheduleTrigger",
             "typeVersion": 1.2,
@@ -14,14 +14,15 @@
                 "rule": {
                     "interval": [
                         {
-                            "field": "seconds"
+                            "field": "seconds",
+                            "secondsInterval": 30
                         }
                     ]
                 }
             }
         },
         {
-            "id": "bb18526b-6767-4a09-be15-d0af8896c37d",
+            "id": "358cb26b-cef0-5626-9f5c-cbb43f7168c1",
             "name": "Config (edit per location)",
             "type": "n8n-nodes-base.set",
             "typeVersion": 3.4,
@@ -58,7 +59,7 @@
             }
         },
         {
-            "id": "894279cd-d962-4c01-a22c-f489bc628875",
+            "id": "5e7aa75a-f944-5343-838f-b84b374fc714",
             "name": "Fetch Nearby States",
             "type": "n8n-nodes-base.httpRequest",
             "typeVersion": 4.2,
@@ -70,7 +71,7 @@
             "parameters": {
                 "url": "=https://opensky-network.org/api/states/all?lamin={{ $('Config (edit per location)').first().json.HOME_LAT - $('Config (edit per location)').first().json.RADIUS_DEG }}&lomin={{ $('Config (edit per location)').first().json.HOME_LON - $('Config (edit per location)').first().json.RADIUS_DEG }}&lamax={{ $('Config (edit per location)').first().json.HOME_LAT + $('Config (edit per location)').first().json.RADIUS_DEG }}&lomax={{ $('Config (edit per location)').first().json.HOME_LON + $('Config (edit per location)').first().json.RADIUS_DEG }}",
                 "options": {
-                    "timeout": 8000
+                    "timeout": 5000
                 },
                 "authentication": "genericCredentialType",
                 "genericAuthType": "oAuth2Api"
@@ -83,7 +84,7 @@
             }
         },
         {
-            "id": "85c4d110-789b-48aa-abfc-fab4fbaa5d3e",
+            "id": "f2a87d3a-8179-5f40-b6e9-45f1f8f372eb",
             "name": "Nearest Aircraft",
             "type": "n8n-nodes-base.code",
             "typeVersion": 2,
@@ -92,11 +93,11 @@
                 688
             ],
             "parameters": {
-                "jsCode": "// Find the aircraft to show this cycle, using the union of OpenSky's and\n// FlightRadar24's live position feeds -- each draws from overlapping but not\n// identical ADS-B ground-receiver networks, so combining them catches aircraft\n// one network's receivers missed but the other's caught. De-duplicated by icao24\n// (FR24 reports it uppercase, OpenSky lowercase); OpenSky's entry wins on overlap\n// since it's the sanctioned, documented source, FR24's unofficial feed only fills\n// in gaps.\n//\n// \"To show this cycle\" is deliberately not just \"closest\": see the rotation\n// logic at the bottom -- when multiple aircraft are within ROTATION_RADIUS_KM\n// (genuinely overhead, not just inside RADIUS_DEG's much wider bounding-box\n// search), each cycle advances to the next one by distance instead of always\n// locking onto whichever is nearest, so a second (or third) aircraft overhead\n// isn't invisible for as long as the first stays in range.\nconst cfg = $('Config (edit per location)').first().json;\nconst openskyStates = $('Fetch Nearby States').first().json.states || [];\nconst fr24Data = $('Fetch Nearby States (FR24)').first().json;\n\nfunction haversineKm(lat1, lon1, lat2, lon2) {\n  const R = 6371;\n  const dLat = (lat2 - lat1) * Math.PI / 180;\n  const dLon = (lon2 - lon1) * Math.PI / 180;\n  const a = Math.sin(dLat / 2) ** 2 +\n    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *\n    Math.sin(dLon / 2) ** 2;\n  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));\n}\n\n// Unit conversions -- OpenSky reports velocity/vertical_rate in SI units\n// (m/s); FR24's unofficial feed already reports both in the units a pilot\n// or plane-spotter actually uses (knots, ft/min -- confirmed against a live\n// sample while building this), so only the OpenSky side needs converting.\nconst MS_TO_KT = 1.943844;\nconst MS_TO_FPM = 196.850394;\n\nconst byKey = new Map();\n\nfor (const s of openskyStates) {\n  if (s[5] == null || s[6] == null || !s[1] || !s[1].trim() || s[8] !== false) continue;\n  const icao24 = (s[0] || '').toLowerCase();\n  const callsign = s[1].trim();\n  const key = icao24 || `callsign:${callsign}`;\n  byKey.set(key, {\n    key, callsign, lon: s[5], lat: s[6], altitude: s[7], source: 'opensky',\n    icao24: icao24 || null, tail: null,\n    speedKt: s[9] != null ? Math.round(s[9] * MS_TO_KT) : null,\n    verticalRateFpm: s[11] != null ? Math.round(s[11] * MS_TO_FPM) : null,\n  });\n}\n\n// Registration (tail number) by icao24, collected from FR24 regardless of which\n// feed ends up winning \"nearest\" for that aircraft -- registration is static per\n// airframe, so an FR24-sourced tail is still correct for an OpenSky-sourced position.\nconst fr24InfoByIcao24 = new Map();\n\nif (fr24Data && !fr24Data.error && typeof fr24Data === 'object') {\n  for (const info of Object.values(fr24Data)) {\n    if (!Array.isArray(info)) continue; // skip \"full_count\"/\"version\"/\"stats\" keys\n    const callsign = (info[16] || '').trim();\n    const icao24 = (info[0] || '').toLowerCase();\n    if (icao24 && (info[9] || info[8])) fr24InfoByIcao24.set(icao24, { registration: info[9] || null, type: info[8] || null });\n    // FR24 encodes on_ground as 0/1 (a number), not a real boolean like OpenSky's\n    // on_ground field -- `=== true` never matched, letting parked/grounded aircraft\n    // (e.g. N512DN sitting at Seletar/QPG) through and dominating \"nearest\" for as\n    // long as FR24 kept reporting them (maxage=14400 = up to 4 hours).\n    if (!callsign || info[1] == null || info[2] == null || info[14]) continue;\n    const key = icao24 || `callsign:${callsign}`;\n    if (!byKey.has(key)) {\n      byKey.set(key, {\n        key, callsign, lon: info[2], lat: info[1], altitude: info[4], source: 'fr24',\n        icao24: icao24 || null, tail: info[9] || null,\n        speedKt: info[5] != null ? Math.round(info[5]) : null,\n        verticalRateFpm: info[15] != null ? Math.round(info[15]) : null,\n      });\n    }\n  }\n}\n\nconst candidates = Array.from(byKey.values())\n  .map(c => ({ ...c, distanceKm: haversineKm(cfg.HOME_LAT, cfg.HOME_LON, c.lat, c.lon) }))\n  .sort((a, b) => a.distanceKm - b.distanceKm);\n\nif (candidates.length === 0) {\n  // Clear Clock / Clear Clock 2 run on this path, so the next aircraft must be\n  // pushed even if its payload matches the last one sent (Build Payload dedupe).\n  const sd = $getWorkflowStaticData('global');\n  delete sd.tc001Push;\n  delete sd.tc002Push;\n  return [{ json: { found: false } }];\n}\n\n// Rotation only happens among aircraft that are genuinely close, not\n// everything RADIUS_DEG's bounding-box search turned up -- that box is\n// ~16km half-width (up to ~23km at the corners) and near a busy airport\n// routinely holds 5-15 aircraft, most of which aren't meaningfully\n// \"overhead\" in the way this project is framed. Without this filter,\n// rotation would cycle through all of them and dilute how often a\n// genuinely-close aircraft gets shown to 1/N.\nconst ROTATION_RADIUS_KM = 8;\nconst rotationPool = candidates.filter(c => c.distanceKm <= ROTATION_RADIUS_KM);\n// Nothing within that tighter radius -- fall back to just the single\n// closest candidate from the full box (pre-rotation behavior), so a quiet\n// period still shows *something* plausible rather than nothing, and\n// definitely not something 20km away just to satisfy \"rotate to the next\".\nconst pool = rotationPool.length > 0 ? rotationPool : candidates.slice(0, 1);\n\n// Persisted across executions via n8n's workflow static data (the same\n// mechanism $getWorkflowStaticData always refers to -- scoped to this\n// workflow, survives between scheduled runs; only written back for\n// trigger-driven runs on an active workflow, not manual \"Execute\n// Workflow\" test runs). Advances to the next-by-distance candidate\n// *within the current pool* from whichever key was shown last cycle; if\n// that aircraft isn't in this cycle's pool (left range, or the pool\n// itself changed because nothing was within ROTATION_RADIUS_KM last\n// time), restarts at the pool's closest entry rather than erroring or\n// guessing.\nconst staticData = $getWorkflowStaticData('global');\nlet winnerIndex = 0;\nif (staticData.lastShownKey) {\n  const prevIndex = pool.findIndex(c => c.key === staticData.lastShownKey);\n  if (prevIndex >= 0) winnerIndex = (prevIndex + 1) % pool.length;\n}\n\nconst winner = pool[winnerIndex];\nstaticData.lastShownKey = winner.key;\nconst fr24Info = winner.icao24 ? fr24InfoByIcao24.get(winner.icao24) : null;\nwinner.tail = winner.tail || (fr24Info && fr24Info.registration) || null;\n// Static per-airframe like registration -- adsbdb's /v0/aircraft/{icao24} lookup\n// (keyed by this same hex) is the richer source (full manufacturer name + ICAO\n// type), but doesn't have every hex (private/GA, newly registered, or a hex\n// reassigned since adsbdb's table was last refreshed). FR24's live feed carries\n// a bare type code for anything it's currently tracking, so Build Payload\n// (Matrix64) falls back to this when adsbdb comes up empty.\nwinner.fr24AircraftType = (fr24Info && fr24Info.type) || null;\n\nreturn [{ json: { found: true, ...winner } }];\n"
+                "jsCode": "// Find the aircraft to show this cycle, using the union of OpenSky's and\n// FlightRadar24's live position feeds -- each draws from overlapping but not\n// identical ADS-B ground-receiver networks, so combining them catches aircraft\n// one network's receivers missed but the other's caught. De-duplicated by icao24\n// (FR24 reports it uppercase, OpenSky lowercase); OpenSky's entry wins on overlap\n// since it's the sanctioned, documented source, FR24's unofficial feed only fills\n// in gaps.\n//\n// \"To show this cycle\" is deliberately not just \"closest\": see the rotation\n// logic at the bottom -- when multiple aircraft are within ROTATION_RADIUS_KM\n// (genuinely overhead, not just inside RADIUS_DEG's much wider bounding-box\n// search), each cycle advances to the next one by distance instead of always\n// locking onto whichever is nearest, so a second (or third) aircraft overhead\n// isn't invisible for as long as the first stays in range.\nconst cfg = $('Config (edit per location)').first().json;\nconst openskyStates = $('Fetch Nearby States').first().json.states || [];\nconst fr24Data = $('Fetch Nearby States (FR24)').first().json;\nconst openskyResp = $('Fetch Nearby States').first().json;\n\n// Did each feed actually answer? Both HTTP nodes continue on error, which\n// turns a failure into an item with `error`. OpenSky answers an empty box\n// with { time, states: null }; FR24 always sends full_count/version/stats.\n// \"Nothing overhead\" is only believed when at least one feed answered --\n// both failing is an outage, and clearing the displays then would be wrong.\nconst openskyOk = !!openskyResp && typeof openskyResp === 'object' && !openskyResp.error && 'states' in openskyResp;\nconst fr24Ok = !!fr24Data && typeof fr24Data === 'object' && !fr24Data.error\n  && ('full_count' in fr24Data || 'version' in fr24Data || 'stats' in fr24Data);\n\nfunction haversineKm(lat1, lon1, lat2, lon2) {\n  const R = 6371;\n  const dLat = (lat2 - lat1) * Math.PI / 180;\n  const dLon = (lon2 - lon1) * Math.PI / 180;\n  const a = Math.sin(dLat / 2) ** 2 +\n    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *\n    Math.sin(dLon / 2) ** 2;\n  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));\n}\n\n// Unit conversions -- OpenSky reports velocity/vertical_rate in SI units\n// (m/s); FR24's unofficial feed already reports both in the units a pilot\n// or plane-spotter actually uses (knots, ft/min -- confirmed against a live\n// sample while building this), so only the OpenSky side needs converting.\nconst MS_TO_KT = 1.943844;\nconst MS_TO_FPM = 196.850394;\n// Altitude too: OpenSky's baro_altitude is metres, FR24's field 4 is already\n// feet. Every candidate carries altitudeFt so no downstream node converts.\nconst M_TO_FT = 3.28084;\n\nconst byKey = new Map();\n\nfor (const s of openskyStates) {\n  if (s[5] == null || s[6] == null || !s[1] || !s[1].trim() || s[8] !== false) continue;\n  const icao24 = (s[0] || '').toLowerCase();\n  const callsign = s[1].trim().toUpperCase();\n  const key = icao24 || `callsign:${callsign}`;\n  byKey.set(key, {\n    key, callsign, lon: s[5], lat: s[6], source: 'opensky',\n    altitudeFt: s[7] != null ? Math.round(s[7] * M_TO_FT) : null,\n    icao24: icao24 || null, tail: null,\n    speedKt: s[9] != null ? Math.round(s[9] * MS_TO_KT) : null,\n    verticalRateFpm: s[11] != null ? Math.round(s[11] * MS_TO_FPM) : null,\n  });\n}\n\n// Registration (tail number) by icao24, collected from FR24 regardless of which\n// feed ends up winning \"nearest\" for that aircraft -- registration is static per\n// airframe, so an FR24-sourced tail is still correct for an OpenSky-sourced position.\nconst fr24InfoByIcao24 = new Map();\n\nif (fr24Data && !fr24Data.error && typeof fr24Data === 'object') {\n  for (const info of Object.values(fr24Data)) {\n    if (!Array.isArray(info)) continue; // skip \"full_count\"/\"version\"/\"stats\" keys\n    const callsign = String(info[16] || '').trim().toUpperCase();\n    const icao24 = (info[0] || '').toLowerCase();\n    if (icao24 && (info[9] || info[8])) fr24InfoByIcao24.set(icao24, { registration: info[9] || null, type: info[8] || null });\n    // FR24 encodes on_ground as 0/1 (a number), not a real boolean like OpenSky's\n    // on_ground field -- `=== true` never matched, letting parked/grounded aircraft\n    // (e.g. N512DN sitting at Seletar/QPG) through and dominating \"nearest\" for as\n    // long as FR24 kept reporting them (maxage=14400 = up to 4 hours).\n    if (!callsign || info[1] == null || info[2] == null || info[14]) continue;\n    const key = icao24 || `callsign:${callsign}`;\n    if (!byKey.has(key)) {\n      byKey.set(key, {\n        key, callsign, lon: info[2], lat: info[1], source: 'fr24',\n        altitudeFt: info[4] != null ? Math.round(info[4]) : null,\n        icao24: icao24 || null, tail: info[9] || null,\n        speedKt: info[5] != null ? Math.round(info[5]) : null,\n        verticalRateFpm: info[15] != null ? Math.round(info[15]) : null,\n      });\n    }\n  }\n}\n\n// Per-feed health, kept in workflow static data for a look in the n8n UI\n// (Workflow > Settings is not needed: it is visible in any saved execution).\nconst sd = $getWorkflowStaticData('global');\nconst health = sd.health || (sd.health = {});\nconst ALERT_AFTER = 10; // consecutive polls (~5 min)\nfor (const [name, ok] of [['opensky', openskyOk], ['fr24', fr24Ok]]) {\n  const h = health[name] || (health[name] = { failures: 0 });\n  if (ok) { h.failures = 0; h.lastOkAt = Date.now(); } else { h.failures += 1; h.lastErrorAt = Date.now(); }\n}\nconst upstream = health.upstream || (health.upstream = { failures: 0 });\nif (!openskyOk && !fr24Ok) {\n  // UPSTREAM_ERROR: leave every display (and the dedupe/rotation state) as it\n  // is; Sky Empty? routes this to Health Alert instead of the Clear nodes.\n  upstream.failures += 1;\n  return [{ json: {\n    found: false,\n    state: 'UPSTREAM_ERROR',\n    alert: upstream.failures === ALERT_AFTER,\n    alertSource: 'position feeds',\n    alertMessage: `OpenSky and FR24 have both failed for ${ALERT_AFTER} polls in a row; the displays are frozen on their last aircraft.`,\n  } }];\n}\nupstream.failures = 0;\n\nconst candidates = Array.from(byKey.values())\n  .map(c => ({ ...c, distanceKm: haversineKm(cfg.HOME_LAT, cfg.HOME_LON, c.lat, c.lon) }))\n  .sort((a, b) => a.distanceKm - b.distanceKm);\n\nif (candidates.length === 0) {\n  // EMPTY: at least one feed answered and nothing is in the box. Clear Clock /\n  // Clear Clock 2 run on this path, so the next aircraft must be pushed even\n  // if its payload matches the last one sent (Build Payload dedupe).\n  delete sd.tc001Push;\n  delete sd.tc002Push;\n  delete sd.pendingPush;\n  return [{ json: { found: false, state: 'EMPTY' } }];\n}\n\n// Rotation only happens among aircraft that are genuinely close, not\n// everything RADIUS_DEG's bounding-box search turned up -- that box is\n// ~16km half-width (up to ~23km at the corners) and near a busy airport\n// routinely holds 5-15 aircraft, most of which aren't meaningfully\n// \"overhead\" in the way this project is framed. Without this filter,\n// rotation would cycle through all of them and dilute how often a\n// genuinely-close aircraft gets shown to 1/N.\nconst ROTATION_RADIUS_KM = 8;\nconst rotationPool = candidates.filter(c => c.distanceKm <= ROTATION_RADIUS_KM);\n// Nothing within that tighter radius -- fall back to just the single\n// closest candidate from the full box (pre-rotation behavior), so a quiet\n// period still shows *something* plausible rather than nothing, and\n// definitely not something 20km away just to satisfy \"rotate to the next\".\nconst pool = rotationPool.length > 0 ? rotationPool : candidates.slice(0, 1);\n\n// Persisted across executions via n8n's workflow static data (the same\n// mechanism $getWorkflowStaticData always refers to -- scoped to this\n// workflow, survives between scheduled runs; only written back for\n// trigger-driven runs on an active workflow, not manual \"Execute\n// Workflow\" test runs). Advances to the next-by-distance candidate\n// *within the current pool* from whichever key was shown last cycle; if\n// that aircraft isn't in this cycle's pool (left range, or the pool\n// itself changed because nothing was within ROTATION_RADIUS_KM last\n// time), restarts at the pool's closest entry rather than erroring or\n// guessing.\nconst staticData = sd;\nlet winnerIndex = 0;\nif (staticData.lastShownKey) {\n  const prevIndex = pool.findIndex(c => c.key === staticData.lastShownKey);\n  if (prevIndex >= 0) winnerIndex = (prevIndex + 1) % pool.length;\n}\n\nconst winner = pool[winnerIndex];\nstaticData.lastShownKey = winner.key;\nconst fr24Info = winner.icao24 ? fr24InfoByIcao24.get(winner.icao24) : null;\nwinner.tail = winner.tail || (fr24Info && fr24Info.registration) || null;\n// Static per-airframe like registration -- adsbdb's /v0/aircraft/{icao24} lookup\n// (keyed by this same hex) is the richer source (full manufacturer name + ICAO\n// type), but doesn't have every hex (private/GA, newly registered, or a hex\n// reassigned since adsbdb's table was last refreshed). FR24's live feed carries\n// a bare type code for anything it's currently tracking, so Build Payload\n// (Matrix64) falls back to this when adsbdb comes up empty.\nwinner.fr24AircraftType = (fr24Info && fr24Info.type) || null;\n\nreturn [{ json: { found: true, state: 'AIRCRAFT', ...winner } }];\n"
             }
         },
         {
-            "id": "cd570c59-93ce-41fd-a3ab-6774cebaf167",
+            "id": "ab4d7de8-ac8a-52ab-8b13-d050da3d6e04",
             "name": "Aircraft Found?",
             "type": "n8n-nodes-base.if",
             "typeVersion": 2.2,
@@ -128,27 +129,24 @@
             }
         },
         {
-            "id": "bb55cc14-1416-4bc3-9c6e-01d63003d650",
+            "id": "f529e1d9-008a-5547-afbc-eb05b13e00e1",
             "name": "Lookup Route (adsbdb)",
             "type": "n8n-nodes-base.httpRequest",
             "typeVersion": 4.2,
-            "retryOnFail": true,
-            "maxTries": 2,
-            "waitBetweenTries": 1000,
             "onError": "continueRegularOutput",
             "position": [
                 368,
                 16
             ],
             "parameters": {
-                "url": "=https://api.adsbdb.com/v0/callsign/{{ $json.callsign }}",
+                "url": "=https://api.adsbdb.com/v0/callsign/{{ encodeURIComponent(String($json.callsign || '').trim().toUpperCase()) }}",
                 "options": {
-                    "timeout": 6000
+                    "timeout": 4000
                 }
             }
         },
         {
-            "id": "df53d181-a2fa-41d5-a776-898d5a93aab7",
+            "id": "343f6082-f79d-57a6-ba3f-4e11ddd7b5ef",
             "name": "Build Payload TC002",
             "type": "n8n-nodes-base.code",
             "typeVersion": 2,
@@ -157,11 +155,11 @@
                 304
             ],
             "parameters": {
-                "jsCode": "// TC002 runs AWTRIX NG: a `layout` uses the full 52x16 panel (a plain\n// text/icon payload would be drawn at double size on a 26x8 grid). The\n// 16x16 tail logo (airline_icons data table, icon16 column) travels inline\n// as a GIF data URL, so nothing is stored on the clock. AWTRIX NG 1.2+\n// needs the data: prefix (bare base64 is rejected with 422).\nconst nearest = $('Nearest Aircraft').first().json;\nconst cmp = $('Compare Routes').first().json;\n\nif (cmp.skip) {\n  return [];\n}\n\nconst callsignText = cmp.callsignIata || nearest.callsign;\nconst routeText = cmp.trustedRoute ? `${cmp.trustedRoute.from}-${cmp.trustedRoute.to}` : null;\n// Logo rows from Lookup Icon (airline_icons data table), which fetches the\n// ICAO match, the IATA match and the generic '00' row in one query. The ICAO\n// designator wins, then adsbdb's IATA code, then '00'.\nconst iconRows = $('Lookup Icon').all().map(i => i.json);\nconst iconRow = (cmp.airlineIcao && iconRows.find(r => r.icao === cmp.airlineIcao))\n  || (cmp.airlineIata && iconRows.find(r => r.iata === cmp.airlineIata))\n  || iconRows.find(r => r.code === '00');\nconst iconB64 = iconRow && iconRow.icon16;\n\nconst textX = iconB64 ? 18 : 0;\nconst regions = [];\nif (iconB64) {\n  regions.push({ id: 'icon', box: [0, 0, 16, 16], icon: `data:image/gif;base64,${iconB64}` });\n}\nregions.push({ id: 'callsign', box: [textX, 0, 52 - textX, 8], text: callsignText, color: '#FFFFFF', align: 'start', textCase: 'asTyped' });\nif (routeText) {\n  regions.push({ id: 'route', box: [textX, 8, 52 - textX, 8], text: routeText, color: '#3EE08A', align: 'start', textCase: 'asTyped' });\n}\n\nconst body = { durationMs: 10000, layout: { version: 1, regions } };\n// A re-PUT of an identical pushed app restarts its scroll, so skip unchanged\n// payloads. Re-sent every REPUSH_MS anyway, in case the clock rebooted or a\n// push failed. Nearest Aircraft resets this when the sky is empty (Clear Clock).\nfunction fnv1a(s) {\n  let h = 0x811c9dc5;\n  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }\n  return (h >>> 0).toString(16);\n}\nconst REPUSH_MS = 5 * 60 * 1000;\nconst staticData = $getWorkflowStaticData('global');\nconst sig = fnv1a(JSON.stringify(body));\nconst now = Date.now();\nconst last = staticData.tc002Push;\nconst changed = !last || last.sig !== sig || now - last.at >= REPUSH_MS;\nif (changed) staticData.tc002Push = { sig, at: now };\nif (!changed) return [];\nreturn [{ json: body }];\n"
+                "jsCode": "// TC002 runs AWTRIX NG: a `layout` uses the full 52x16 panel (a plain\n// text/icon payload would be drawn at double size on a 26x8 grid). The\n// 16x16 tail logo (airline_icons data table, icon16 column) travels inline\n// as a GIF data URL, so nothing is stored on the clock. AWTRIX NG 1.2+\n// needs the data: prefix (bare base64 is rejected with 422).\nconst nearest = $('Nearest Aircraft').first().json;\nconst cmp = $('Compare Routes').first().json;\n\nif (cmp.skip) {\n  return [];\n}\n\nconst callsignText = cmp.callsignIata || nearest.callsign;\nconst routeText = cmp.trustedRoute ? `${cmp.trustedRoute.from}-${cmp.trustedRoute.to}` : null;\n// Logo rows from Lookup Icon (airline_icons data table), which fetches the\n// ICAO match, the IATA match and the generic '00' row in one query. The ICAO\n// designator wins, then adsbdb's IATA code, then '00'. A row only counts if it\n// has this clock's size (icon16), so an empty column falls through to '00'.\nconst iconRows = $('Lookup Icon').all().map(i => i.json);\nconst iconRow = (cmp.airlineIcao && iconRows.find(r => r.icao === cmp.airlineIcao && r.icon16))\n  || (cmp.airlineIata && iconRows.find(r => r.iata === cmp.airlineIata && r.icon16))\n  || iconRows.find(r => r.code === '00');\nconst iconB64 = iconRow && iconRow.icon16;\n\nconst textX = iconB64 ? 18 : 0;\nconst regions = [];\nif (iconB64) {\n  regions.push({ id: 'icon', box: [0, 0, 16, 16], icon: `data:image/gif;base64,${iconB64}` });\n}\nregions.push({ id: 'callsign', box: [textX, 0, 52 - textX, 8], text: callsignText, color: '#FFFFFF', align: 'start', textCase: 'asTyped' });\nif (routeText) {\n  regions.push({ id: 'route', box: [textX, 8, 52 - textX, 8], text: routeText, color: '#3EE08A', align: 'start', textCase: 'asTyped' });\n}\n\nconst body = { durationMs: 10000, layout: { version: 1, regions } };\n// A re-PUT of an identical pushed app restarts its scroll, so skip unchanged\n// payloads. Re-sent every REPUSH_MS anyway, in case the clock rebooted.\n// The signature is only *prepared* here (pendingPush); Record Push (TC002)\n// commits it to tc002Push once the clock accepted the PUT, so a failed push is\n// retried on the next poll. Nearest Aircraft resets this when the sky is empty.\nfunction fnv1a(s) {\n  let h = 0x811c9dc5;\n  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }\n  return (h >>> 0).toString(16);\n}\nconst REPUSH_MS = 5 * 60 * 1000;\nconst staticData = $getWorkflowStaticData('global');\nconst sig = fnv1a(JSON.stringify(body));\nconst now = Date.now();\nconst last = staticData.tc002Push;\nconst changed = !last || last.sig !== sig || now - last.at >= REPUSH_MS;\nif (changed) (staticData.pendingPush || (staticData.pendingPush = {})).tc002 = { sig, key: nearest.key };\nif (!changed) return [];\nreturn [{ json: body }];\n"
             }
         },
         {
-            "id": "14874f34-be48-4fb0-8433-ba8157cf2388",
+            "id": "608d29a0-5c66-569d-87ba-757f6cdff419",
             "name": "Push to Clock 2 (TC002)",
             "type": "n8n-nodes-base.httpRequest",
             "typeVersion": 4.2,
@@ -186,30 +184,30 @@
                 "specifyBody": "json",
                 "jsonBody": "={{ JSON.stringify($json) }}",
                 "options": {
-                    "timeout": 3000
+                    "timeout": 2000
                 }
             }
         },
         {
-            "id": "ac2e0e7b-2652-4207-967f-6ee5e60b2a08",
+            "id": "aefa08a4-df94-504a-b1b6-7c5f9ca04ce2",
             "name": "Clear Clock 2 (TC002)",
             "type": "n8n-nodes-base.httpRequest",
             "typeVersion": 4.2,
             "onError": "continueRegularOutput",
             "position": [
-                368,
+                592,
                 592
             ],
             "parameters": {
                 "method": "DELETE",
                 "url": "=http://{{ $('Config (edit per location)').first().json.CLOCK2_IP }}/api/v1/apps/adsb",
                 "options": {
-                    "timeout": 3000
+                    "timeout": 2000
                 }
             }
         },
         {
-            "id": "fa3cc8ec-0300-43c2-98c3-c2f3c9eb3839",
+            "id": "788523b6-ca9e-5f37-8307-2d2745f78885",
             "name": "Compare Routes",
             "type": "n8n-nodes-base.code",
             "typeVersion": 2,
@@ -218,17 +216,14 @@
                 208
             ],
             "parameters": {
-                "jsCode": "const nearest = $('Nearest Aircraft').first().json;\nconst resp = $('Lookup Route (adsbdb)').first().json;\n// The bounds feed Nearest Aircraft already used carries each aircraft's route\n// (fields 11/12) and airline ICAO (field 18), so there's no second FR24 call.\nconst fr24 = $('Fetch Nearby States (FR24)').first().json;\n\nfunction distanceKm(lat1, lon1, lat2, lon2) {\n  const R = 6371;\n  const dLat = (lat2 - lat1) * Math.PI / 180;\n  const dLon = (lon2 - lon1) * Math.PI / 180;\n  const a = Math.sin(dLat / 2) ** 2 +\n    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;\n  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));\n}\n\n// FlightRadar24's live feed (unofficial data-cloud.flightradar24.com/zones/fcgi/feed.js\n// endpoint) reflects what's actually airborne right now, unlike adsbdb/hexdb.io's static\n// flight-number tables, which can hold decade-old records (TGW543/TR543 resolved to a\n// stale 2012 SYD-MEL entry in both). It also carries private/GA aircraft with a filed\n// flight plan that adsbdb has no scheduled-flight-number record for at all.\nfunction findFr24Match(callsign) {\n  if (!fr24 || fr24.error || typeof fr24 !== 'object') return null;\n  for (const info of Object.values(fr24)) {\n    if (!Array.isArray(info)) continue; // skip \"full_count\"/\"version\"/\"stats\" keys\n    if (info[16] === callsign) {\n      return {\n        from: info[11] || null,\n        to: info[12] || null,\n        // Field 18 is the operator's ICAO airline designator (SIA, QTR, ASY) --\n        // the code actually filed in the ATC callsign, and unique per operator,\n        // unlike IATA codes, which get reassigned. Empty for private/GA.\n        airlineIcao: info[18] ? String(info[18]).toLowerCase() : null,\n      };\n    }\n  }\n  return null;\n}\n\nconst adsbdbOk = !(resp && resp.error);\nconst route = adsbdbOk && resp && resp.response && resp.response.flightroute;\n\n// No live FR24 entry for this callsign. Fall back to trusting adsbdb's route only if\n// the aircraft is currently within a plausible distance of one of its claimed airports.\nconst PLAUSIBLE_RADIUS_KM = 150;\nfunction adsbdbPlausible() {\n  if (!route || !route.origin || !route.destination) return false;\n  if (typeof nearest.lat !== 'number' || typeof nearest.lon !== 'number') return true;\n  const dOrigin = distanceKm(nearest.lat, nearest.lon, route.origin.latitude, route.origin.longitude);\n  const dDest = distanceKm(nearest.lat, nearest.lon, route.destination.latitude, route.destination.longitude);\n  return dOrigin <= PLAUSIBLE_RADIUS_KM || dDest <= PLAUSIBLE_RADIUS_KM;\n}\n\nconst adsbdbRoute = route && route.origin && route.destination\n  ? { from: route.origin.iata_code || route.origin.icao_code, to: route.destination.iata_code || route.destination.icao_code }\n  : null;\nconst adsbdbAirlineIata = route && route.airline && route.airline.iata ? route.airline.iata.toLowerCase() : null;\nconst adsbdbAirlineIcao = route && route.airline && route.airline.icao ? route.airline.icao.toLowerCase() : null;\nconst callsignIata = route && route.callsign_iata ? route.callsign_iata : null;\n\nconst fr24Match = findFr24Match(nearest.callsign);\nconst fr24Route = fr24Match && fr24Match.from && fr24Match.to ? { from: fr24Match.from, to: fr24Match.to } : null;\n\nlet match = null;\nif (adsbdbRoute && fr24Route) {\n  match = adsbdbRoute.from === fr24Route.from && adsbdbRoute.to === fr24Route.to;\n}\n\n// Trust order: a live FR24 match first (real current trajectory) beats adsbdb's route\n// unconditionally; otherwise adsbdb's route only if it's geographically plausible given\n// where the aircraft actually is right now. adsbdb having nothing at all (private jets,\n// unknown callsigns, network errors) no longer blanks the whole cycle by itself -- FR24\n// alone is enough to show a route/callsign, and vice versa.\nlet trustedRoute = null;\nlet trustedSource = 'none';\nif (fr24Route) {\n  trustedRoute = fr24Route;\n  trustedSource = 'fr24';\n} else if (adsbdbRoute && adsbdbPlausible()) {\n  trustedRoute = adsbdbRoute;\n  trustedSource = 'adsbdb-plausible';\n}\n\n// Airline identity for icons: the ICAO designator, from FR24's live feed first (same\n// trust order as the route), else adsbdb's airline record. airlineIata is only ever\n// adsbdb's own IATA field -- never derived from a flight number or callsign. Both\n// null for a private/GA aircraft, which resolves to the generic icon downstream.\nconst airlineIcao = (fr24Match && fr24Match.airlineIcao) || adsbdbAirlineIcao;\nconst airlineIata = adsbdbAirlineIata;\n\n// Nothing usable from either source -- skip this push cycle so the clock keeps\n// showing its last good entry instead of a bare, unconfirmed callsign.\nconst skip = !adsbdbOk && !fr24Match;\n\n// This full comparison stays on the item (visible in the n8n execution log for every\n// run) even though only trustedRoute/airlineIata get used downstream -- so a bad\n// adsbdb record, or a case where only one source had data, is obvious at a glance.\nreturn [{\n  json: {\n    skip,\n    callsign: nearest.callsign,\n    callsignIata,\n    airlineIcao,\n    airlineIata,\n    adsbdbOk,\n    adsbdb: adsbdbRoute,\n    fr24: fr24Route,\n    match,\n    trustedRoute,\n    trustedSource\n  }\n}];\n"
+                "jsCode": "const nearest = $('Nearest Aircraft').first().json;\nconst resp = $('Lookup Route (adsbdb)').first().json;\n// The bounds feed Nearest Aircraft already used carries each aircraft's route\n// (fields 11/12) and airline ICAO (field 18), so there's no second FR24 call.\nconst fr24 = $('Fetch Nearby States (FR24)').first().json;\n\nfunction distanceKm(lat1, lon1, lat2, lon2) {\n  const R = 6371;\n  const dLat = (lat2 - lat1) * Math.PI / 180;\n  const dLon = (lon2 - lon1) * Math.PI / 180;\n  const a = Math.sin(dLat / 2) ** 2 +\n    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;\n  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));\n}\n\n// FlightRadar24's live feed (unofficial data-cloud.flightradar24.com/zones/fcgi/feed.js\n// endpoint) reflects what's actually airborne right now, unlike adsbdb/hexdb.io's static\n// flight-number tables, which can hold decade-old records (TGW543/TR543 resolved to a\n// stale 2012 SYD-MEL entry in both). It also carries private/GA aircraft with a filed\n// flight plan that adsbdb has no scheduled-flight-number record for at all.\n// Matched on the airframe's icao24 hex first (exact, whatever callsign\n// formatting each feed uses), then on the trimmed, upper-cased callsign.\nfunction findFr24Match(icao24, callsign) {\n  if (!fr24 || fr24.error || typeof fr24 !== 'object') return null;\n  const rows = Object.values(fr24).filter(Array.isArray); // skip \"full_count\"/\"version\"/\"stats\" keys\n  const norm = s => String(s || '').trim().toUpperCase();\n  const hex = String(icao24 || '').toLowerCase();\n  const info = (hex && rows.find(r => String(r[0] || '').toLowerCase() === hex))\n    || (norm(callsign) && rows.find(r => norm(r[16]) === norm(callsign)));\n  if (!info) return null;\n  return {\n    from: info[11] || null,\n    to: info[12] || null,\n    // Field 18 is the operator's ICAO airline designator (SIA, QTR, ASY) --\n    // the code actually filed in the ATC callsign, and unique per operator,\n    // unlike IATA codes, which get reassigned. Empty for private/GA.\n    airlineIcao: info[18] ? String(info[18]).toLowerCase() : null,\n  };\n}\n\nconst adsbdbOk = !(resp && resp.error);\nconst route = adsbdbOk && resp && resp.response && resp.response.flightroute;\n\n// No live FR24 entry for this aircraft. Fall back to trusting adsbdb's route only if\n// the aircraft is where that route could put it: near either airport (climb-out,\n// approach), or close to the great-circle track between them (an en-route\n// overflight, which an airports-only test would reject).\nconst PLAUSIBLE_RADIUS_KM = 150;\nconst CORRIDOR_KM = 100;\nfunction bearing(lat1, lon1, lat2, lon2) {\n  const r = Math.PI / 180;\n  const y = Math.sin((lon2 - lon1) * r) * Math.cos(lat2 * r);\n  const x = Math.cos(lat1 * r) * Math.sin(lat2 * r) - Math.sin(lat1 * r) * Math.cos(lat2 * r) * Math.cos((lon2 - lon1) * r);\n  return Math.atan2(y, x);\n}\n// Distance from point P to the great-circle segment O-D.\nfunction segmentDistanceKm(lat, lon, o, d) {\n  const R = 6371;\n  const dOP = distanceKm(o.latitude, o.longitude, lat, lon);\n  const dOD = distanceKm(o.latitude, o.longitude, d.latitude, d.longitude);\n  const dDP = distanceKm(d.latitude, d.longitude, lat, lon);\n  if (dOD < 1) return Math.min(dOP, dDP);\n  const delta = bearing(o.latitude, o.longitude, lat, lon) - bearing(o.latitude, o.longitude, d.latitude, d.longitude);\n  if (Math.cos(delta) < 0) return dOP; // behind the origin\n  const xt = Math.asin(Math.max(-1, Math.min(1, Math.sin(dOP / R) * Math.sin(delta)))) * R;\n  const along = Math.acos(Math.max(-1, Math.min(1, Math.cos(dOP / R) / Math.cos(xt / R)))) * R;\n  return along > dOD ? dDP : Math.abs(xt);\n}\nfunction adsbdbPlausible() {\n  if (!route || !route.origin || !route.destination) return false;\n  if (typeof nearest.lat !== 'number' || typeof nearest.lon !== 'number') return true;\n  const o = route.origin, d = route.destination;\n  if (![o.latitude, o.longitude, d.latitude, d.longitude].every(v => typeof v === 'number')) return false;\n  const dOrigin = distanceKm(nearest.lat, nearest.lon, o.latitude, o.longitude);\n  const dDest = distanceKm(nearest.lat, nearest.lon, d.latitude, d.longitude);\n  return dOrigin <= PLAUSIBLE_RADIUS_KM || dDest <= PLAUSIBLE_RADIUS_KM\n    || segmentDistanceKm(nearest.lat, nearest.lon, o, d) <= CORRIDOR_KM;\n}\n\nconst adsbdbRoute = route && route.origin && route.destination\n  ? { from: route.origin.iata_code || route.origin.icao_code, to: route.destination.iata_code || route.destination.icao_code }\n  : null;\nconst adsbdbAirlineIata = route && route.airline && route.airline.iata ? route.airline.iata.toLowerCase() : null;\nconst adsbdbAirlineIcao = route && route.airline && route.airline.icao ? route.airline.icao.toLowerCase() : null;\nconst adsbdbCallsignIata = route && route.callsign_iata ? route.callsign_iata : null;\n\nconst fr24Match = findFr24Match(nearest.icao24, nearest.callsign);\nconst fr24Route = fr24Match && fr24Match.from && fr24Match.to ? { from: fr24Match.from, to: fr24Match.to } : null;\n\nlet match = null;\nif (adsbdbRoute && fr24Route) {\n  match = adsbdbRoute.from === fr24Route.from && adsbdbRoute.to === fr24Route.to;\n}\n\n// Trust order: a live FR24 match first (real current trajectory) beats adsbdb's route\n// unconditionally; otherwise adsbdb's route only if it's geographically plausible given\n// where the aircraft actually is right now. adsbdb having nothing at all (private jets,\n// unknown callsigns, network errors) no longer blanks the whole cycle by itself -- FR24\n// alone is enough to show a route/callsign, and vice versa.\nlet trustedRoute = null;\nlet trustedSource = 'none';\nif (fr24Route) {\n  trustedRoute = fr24Route;\n  trustedSource = 'fr24';\n} else if (adsbdbRoute && adsbdbPlausible()) {\n  trustedRoute = adsbdbRoute;\n  trustedSource = 'adsbdb-plausible';\n}\n\n// adsbdb's IATA flight number (SQ123) only belongs with adsbdb's route: when FR24's\n// route won and adsbdb disagrees (or can't be compared), adsbdb's record may be a stale\n// reuse of the callsign, so the displays fall back to the ATC callsign instead.\nconst adsbdbTrusted = trustedSource === 'adsbdb-plausible' || match === true;\nconst callsignIata = adsbdbTrusted ? adsbdbCallsignIata : null;\n\n// Airline identity for icons: the ICAO designator, from FR24's live feed first (same\n// trust order as the route), else adsbdb's airline record. airlineIata is only ever\n// adsbdb's own IATA field -- never derived from a flight number or callsign. Both\n// null for a private/GA aircraft, which resolves to the generic icon downstream.\nconst airlineIcao = (fr24Match && fr24Match.airlineIcao) || adsbdbAirlineIcao;\nconst airlineIata = adsbdbAirlineIata;\n\n// Skip policy: skip only when no route source was *available* -- the adsbdb request\n// failed (network/HTTP error) and FR24 had no entry for this aircraft -- so a blip\n// keeps the last good entry instead of replacing it with a bare callsign. When the\n// sources answered but simply know no route (private/GA), the callsign is shown.\nconst skip = !adsbdbOk && !fr24Match;\n\n// This full comparison stays on the item (visible in the n8n execution log for every\n// run) even though only trustedRoute/airlineIata get used downstream -- so a bad\n// adsbdb record, or a case where only one source had data, is obvious at a glance.\nreturn [{\n  json: {\n    skip,\n    callsign: nearest.callsign,\n    callsignIata,\n    adsbdbCallsignIata,\n    airlineIcao,\n    airlineIata,\n    adsbdbOk,\n    adsbdb: adsbdbRoute,\n    fr24: fr24Route,\n    match,\n    trustedRoute,\n    trustedSource\n  }\n}];\n"
             }
         },
         {
-            "id": "c14a4299-4e41-4cca-9976-eb0352b49418",
+            "id": "3ce08bb4-72c9-5af2-85bc-faaaf4890434",
             "name": "Fetch Nearby States (FR24)",
             "type": "n8n-nodes-base.httpRequest",
             "typeVersion": 4.2,
-            "retryOnFail": true,
-            "maxTries": 2,
-            "waitBetweenTries": 1000,
             "onError": "continueRegularOutput",
             "position": [
                 -528,
@@ -319,12 +314,12 @@
                     ]
                 },
                 "options": {
-                    "timeout": 8000
+                    "timeout": 5000
                 }
             }
         },
         {
-            "id": "96f9ae21-189e-4f64-871b-48f90b7bb29b",
+            "id": "d906d241-1db5-5922-8610-3bfa721ac0be",
             "name": "Merge Position Data",
             "type": "n8n-nodes-base.merge",
             "typeVersion": 3,
@@ -335,7 +330,7 @@
             "parameters": {}
         },
         {
-            "id": "fe1e73b8-9c8d-4b09-b1eb-e676e8b72629",
+            "id": "b2695fa2-6d43-55ca-9e38-795b3e3988ec",
             "name": "Lookup Icon",
             "type": "n8n-nodes-base.dataTable",
             "typeVersion": 1.1,
@@ -374,6 +369,65 @@
                     ]
                 },
                 "limit": 5
+            }
+        },
+        {
+            "id": "132b7825-fbab-572d-b0d6-9ee6dad65401",
+            "name": "Sky Empty?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 2.2,
+            "position": [
+                368,
+                640
+            ],
+            "parameters": {
+                "conditions": {
+                    "options": {
+                        "caseSensitive": true,
+                        "leftValue": "",
+                        "typeValidation": "strict",
+                        "version": 1
+                    },
+                    "conditions": [
+                        {
+                            "id": "sky-empty",
+                            "leftValue": "={{ $json.state }}",
+                            "rightValue": "EMPTY",
+                            "operator": {
+                                "type": "string",
+                                "operation": "equals"
+                            }
+                        }
+                    ],
+                    "combinator": "and"
+                },
+                "options": {}
+            }
+        },
+        {
+            "id": "72c61a0d-aa35-5ad5-a6d1-b9cd49df52e0",
+            "name": "Record Push (TC002)",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                1712,
+                304
+            ],
+            "parameters": {
+                "jsCode": "// Runs after Push to Clock 2 (TC002). Its onError (continue) turns a failed request into an\n// item with `error`. Commits the dedupe signature Build Payload prepared only\n// once the display accepted the push, and keeps per-display health in workflow\n// static data: consecutive failures, last error, last successful push and\n// which aircraft it showed (lastShownKey in Nearest Aircraft is only what was\n// *selected*). Emits an alert item for Health Alert on the ALERT_AFTER-th\n// consecutive failure and on recovery after that; nothing otherwise.\nconst DISPLAY = 'tc002';\nconst LABEL = 'TC002';\nconst ALERT_AFTER = 10; // consecutive failed pushes\nconst sd = $getWorkflowStaticData('global');\nconst health = sd.health || (sd.health = {});\nconst h = health[DISPLAY] || (health[DISPLAY] = { failures: 0 });\nconst pending = sd.pendingPush && sd.pendingPush[DISPLAY];\nif (sd.pendingPush) delete sd.pendingPush[DISPLAY];\nconst res = $input.first().json || {};\nconst now = Date.now();\n\nif (res.error) {\n  delete sd[`${DISPLAY}Push`]; // no dedupe: push again on the next poll\n  h.failures += 1;\n  h.lastErrorAt = now;\n  h.lastError = String((res.error && res.error.message) || res.error).slice(0, 200);\n  if (h.failures !== ALERT_AFTER) return [];\n  return [{ json: { alert: true, alertSource: LABEL,\n    alertMessage: `${LABEL}: ${ALERT_AFTER} pushes in a row failed (${h.lastError})` } }];\n}\n\nconst recovered = h.failures >= ALERT_AFTER;\nif (pending) sd[`${DISPLAY}Push`] = { sig: pending.sig, at: now };\nh.failures = 0;\nh.lastPushAt = now;\nh.lastPushedKey = pending ? pending.key : ($('Nearest Aircraft').first().json.key || null);\nif (!recovered) return [];\nreturn [{ json: { alert: true, alertSource: LABEL, alertMessage: `${LABEL}: pushes are working again` } }];\n"
+            }
+        },
+        {
+            "id": "3953b6f8-c0ac-5afe-bcde-d753bce854a4",
+            "name": "Health Alert",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                2400,
+                400
+            ],
+            "parameters": {
+                "jsCode": "// Collects alerts: Nearest Aircraft (both position feeds down for ~5 min, via\n// Sky Empty?'s false branch) and the Record Push nodes (a display failing, or\n// recovering). One item per alert, nothing otherwise -- connect a notification\n// node (ntfy, email, Telegram, ...) to this node's output to be told. Left\n// unconnected it does nothing; the counters stay in workflow static data.\nreturn $input.all()\n  .filter(i => i.json.alert)\n  .map(i => ({ json: { source: i.json.alertSource, message: i.json.alertMessage, at: new Date().toISOString() } }));\n"
             }
         }
     ],
@@ -438,7 +492,7 @@
                 ],
                 [
                     {
-                        "node": "Clear Clock 2 (TC002)",
+                        "node": "Sky Empty?",
                         "type": "main",
                         "index": 0
                     }
@@ -510,6 +564,46 @@
                     }
                 ]
             ]
+        },
+        "Sky Empty?": {
+            "main": [
+                [
+                    {
+                        "node": "Clear Clock 2 (TC002)",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Health Alert",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Push to Clock 2 (TC002)": {
+            "main": [
+                [
+                    {
+                        "node": "Record Push (TC002)",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Record Push (TC002)": {
+            "main": [
+                [
+                    {
+                        "node": "Health Alert",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
         }
     },
     "settings": {
@@ -520,6 +614,6 @@
         "saveManualExecutions": true,
         "saveDataErrorExecution": "all",
         "saveDataSuccessExecution": "none",
-        "executionTimeout": 25
+        "executionTimeout": 28
     }
 }
