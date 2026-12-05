@@ -41,16 +41,16 @@ import argparse
 import base64
 import functools
 import glob
+import http.client
 import io
 import ipaddress
 import json
 import os
 import sys
 import tempfile
+import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 import numpy as np
@@ -120,44 +120,72 @@ def load_env():
     return base.rstrip("/"), env["n8n"]
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Never follow redirects: urllib would resend X-N8N-API-KEY to wherever
-    the Location points, including another host or plain HTTP."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise SystemExit(f"n8n redirected {req.get_method()} {req.full_url} to {newurl} (HTTP {code}); "
-                         "refusing to follow with the API key -- fix n8nurl in .env")
+_local = threading.local()  # one keep-alive connection per worker thread
+_RECONNECT = (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError)
 
 
-_opener = urllib.request.build_opener(_NoRedirect)
+def _connection(base):
+    conn = getattr(_local, "conn", None)
+    if conn is None or getattr(_local, "base", None) != base:
+        if conn is not None:
+            conn.close()
+        u = urllib.parse.urlparse(base)
+        cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+        conn = _local.conn = cls(u.hostname, u.port, timeout=60)
+        _local.base = base
+    return conn
+
+
+def _drop_connection():
+    conn = getattr(_local, "conn", None)
+    if conn is not None:
+        conn.close()
+    _local.conn = None
 
 
 def api(method, path, body=None, query=None, retry=None):
-    """One n8n public-API call. GETs, upserts and deletes by id are retried on
-    transient failures; anything else only when retry=True."""
+    """One n8n public-API call over this thread's keep-alive connection.
+    GETs, upserts and deletes by id are retried on transient failures;
+    anything else only when retry=True. Redirects are never followed: the
+    API key would go wherever Location points, including another host."""
     base, key = load_env()
-    url = f"{base}/api/v1{path}" + (f"?{urllib.parse.urlencode(query)}" if query else "")
+    prefix = urllib.parse.urlparse(base).path.rstrip("/")
+    target = f"{prefix}/api/v1{path}" + (f"?{urllib.parse.urlencode(query)}" if query else "")
     data = json.dumps(body).encode() if body is not None else None
+    headers = {"X-N8N-API-KEY": key, "Content-Type": "application/json"}
     retry = method in ("GET", "DELETE") if retry is None else retry
-    for attempt in range(API_RETRIES + 1 if retry else 1):
-        if attempt:
-            time.sleep(2 ** (attempt - 1))
-        req = urllib.request.Request(url, method=method, data=data,
-                                     headers={"X-N8N-API-KEY": key, "Content-Type": "application/json"})
+    attempts = API_RETRIES + 1 if retry else 1
+    attempt = 0
+    stale_retry_used = False
+    while True:
+        conn = _connection(base)
+        reused = conn.sock is not None
         try:
-            with _opener.open(req, timeout=60) as resp:
-                return json.load(resp)
-        except urllib.error.HTTPError as e:
-            with e:
-                detail = e.read().decode(errors="replace")[:500]
-            if e.code in RETRY_STATUS and attempt < API_RETRIES and retry:
+            conn.request(method, target, body=data, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read()
+        except (OSError, http.client.HTTPException) as e:
+            _drop_connection()
+            # The server closing an idle keep-alive connection is not a
+            # failed request: reconnect once, whatever the method.
+            if reused and isinstance(e, _RECONNECT) and not stale_retry_used:
+                stale_retry_used = True
                 continue
-            raise SystemExit(f"n8n {method} {path} failed: HTTP {e.code} {detail}")
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-            if attempt < API_RETRIES and retry:
+            attempt += 1
+            if attempt < attempts:
+                time.sleep(2 ** (attempt - 1))
                 continue
-            reason = getattr(e, "reason", e)
-            raise SystemExit(f"n8n {method} {path} failed: {reason} (is n8n reachable at {base}?)")
+            raise SystemExit(f"n8n {method} {path} failed: {e or type(e).__name__} (is n8n reachable at {base}?)")
+        if 300 <= resp.status < 400:
+            raise SystemExit(f"n8n redirected {method} {base}{target} to {resp.getheader('Location')} "
+                             f"(HTTP {resp.status}); refusing to follow with the API key -- fix n8nurl in .env")
+        if resp.status >= 400:
+            attempt += 1
+            if resp.status in RETRY_STATUS and attempt < attempts:
+                time.sleep(2 ** (attempt - 1))
+                continue
+            raise SystemExit(f"n8n {method} {path} failed: HTTP {resp.status} {raw.decode(errors='replace')[:500]}")
+        return json.loads(raw) if raw.strip() else None
 
 
 def paginate(path):

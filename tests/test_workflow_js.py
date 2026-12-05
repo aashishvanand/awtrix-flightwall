@@ -236,3 +236,67 @@ class Matrix(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def fixture(name):
+    with open(os.path.join(HERE, "fixtures", name), encoding="utf-8") as f:
+        return json.load(f)
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class Fr24RecordedFeed(unittest.TestCase):
+    """A real feed.js response (Tokyo Haneda, recorded 2026-12-05) pins the
+    unofficial FR24 field positions the parser relies on."""
+    feed = fixture("fr24_feed_hnd.json")
+    near_hnd = {**HOME, "HOME_LAT": 35.39, "HOME_LON": 139.80, "RADIUS_DEG": 0.3}
+
+    def nearest(self, feed):
+        nodes = {CONFIG: [self.near_hnd], "Fetch Nearby States": [{"error": "down"}],
+                 "Fetch Nearby States (FR24)": [feed]}
+        out, sd = run(code(T1, "Nearest Aircraft"), nodes)
+        return out[0], sd
+
+    def compare(self, nearest, feed=None):
+        nodes = {"Nearest Aircraft": [nearest], "Lookup Route (adsbdb)": [{"response": "unknown callsign"}],
+                 "Fetch Nearby States (FR24)": [feed or self.feed]}
+        return run(code(T1, "Compare Routes"), nodes)[0][0]
+
+    def test_recorded_rows_have_the_expected_shape(self):
+        rows = [v for v in self.feed.values() if isinstance(v, list)]
+        self.assertTrue(rows)
+        for r in rows:
+            self.assertEqual(len(r), 19)
+            self.assertIsInstance(r[1], float)   # lat
+            self.assertIsInstance(r[4], int)     # altitude, feet
+            self.assertIn(r[14], (0, 1))         # on ground
+
+    def test_nearest_reads_named_fields(self):
+        out, sd = self.nearest(self.feed)
+        self.assertEqual(out["state"], "AIRCRAFT")
+        self.assertEqual((out["source"], out["callsign"], out["icao24"]), ("fr24", "JAL225", "8518ae"))
+        self.assertEqual((out["altitudeFt"], out["tail"]), (11350, "JA334J"))
+        self.assertEqual(sd["health"]["fr24"]["failures"], 0)
+
+    def test_compare_uses_fr24_route_and_flight_number(self):
+        out = self.compare({"callsign": "JAL225", "icao24": "8518ae", "lat": 35.391, "lon": 139.8031})
+        self.assertEqual(out["trustedSource"], "fr24")
+        self.assertEqual(out["trustedRoute"], {"from": "HND", "to": "KIX"})
+        self.assertEqual((out["callsignIata"], out["airlineIcao"]), ("JL225", "jal"))
+
+    def test_empty_airline_field_is_null(self):
+        out = self.compare({"callsign": "JAL164", "icao24": "84c586", "lat": 35.5, "lon": 139.83})
+        self.assertIsNone(out["airlineIcao"])  # field 18 is "" on this row
+        self.assertEqual(out["callsignIata"], "JL164")
+
+    def test_format_change_marks_fr24_failed(self):
+        broken = {k: (v[:12] if isinstance(v, list) else v) for k, v in self.feed.items()}
+        out, sd = self.nearest(broken)
+        self.assertEqual(out["state"], "UPSTREAM_ERROR")  # OpenSky is down too
+        self.assertEqual(sd["health"]["fr24"]["failures"], 1)
+        out = self.compare({"callsign": "JAL225", "icao24": "8518ae", "lat": 35.391, "lon": 139.8031}, broken)
+        self.assertIsNone(out["fr24"])
+
+    def test_one_bad_row_is_dropped_not_fatal(self):
+        feed = dict(self.feed, junk=["8518AE", "not a number"])
+        out, sd = self.nearest(feed)
+        self.assertEqual((out["state"], sd["health"]["fr24"]["failures"]), ("AIRCRAFT", 0))

@@ -74,3 +74,33 @@ class Erode(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AlphaAwareCrop(unittest.TestCase):
+    def _save(self, img):
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: [os.remove(os.path.join(d, f)) for f in os.listdir(d)] and os.rmdir(d))
+        p = os.path.join(d, "x.webp")
+        img.save(p, lossless=True)
+        return p
+
+    def test_white_logo_part_on_transparency_is_content(self):
+        img = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
+        img.paste((200, 0, 0, 255), (20, 20, 50, 80))   # red block
+        img.paste((255, 255, 255, 255), (50, 20, 80, 80))  # white block, part of the logo
+        p = self._save(img)
+        self.assertEqual(ct.prepare(p, "tight").size, (61, 61))                      # both blocks
+        self.assertEqual(ct.prepare(p, "tight", alpha_aware=False).size, (31, 61))   # old rule drops white
+
+    def test_logo_on_solid_white_still_trims_white(self):
+        img = Image.new("RGBA", (100, 100), (255, 255, 255, 255))
+        img.paste((0, 0, 200, 255), (30, 30, 60, 70))
+        self.assertEqual(ct.prepare(self._save(img), "tight").size, (31, 41))
+
+    def test_has_transparent_background(self):
+        a = np.zeros((10, 10), np.uint8)
+        self.assertTrue(ct.has_transparent_background(a))
+        self.assertFalse(ct.has_transparent_background(np.full((10, 10), 255, np.uint8)))
+        a = np.full((10, 10), 255, np.uint8)
+        a[4:6, 4:6] = 0  # a transparent hole in the middle is not a background
+        self.assertFalse(ct.has_transparent_background(a))

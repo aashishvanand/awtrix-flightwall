@@ -66,6 +66,39 @@ Match the flash-size suffix (`4mb`/`8mb`/`16mb`) to your board — check with
 
 The clock's web UI lives at `http://<CLOCK_IP>` — apps and settings live there.
 
+### Network hardening
+
+The clocks and the matrix take unauthenticated HTTP pushes by default, and
+n8n's API key travels in a header. On a LAN you share with other devices,
+lock it down:
+
+- **Put the displays on an IoT VLAN** (own SSID/subnet) and add firewall
+  rules (UniFi: *Settings > Security > Traffic & Firewall Rules*, LAN In):
+  1. allow `N8N_HOST` → `IOT_SUBNET` TCP 80 (the pushes);
+  2. allow `ADMIN_PC` → `IOT_SUBNET` TCP 80 (web UIs, OTA, `deploy_web.py`);
+  3. allow `IOT_SUBNET` → your LAN NTP/DNS server, UDP 123 / 53;
+  4. block every other `LAN` → `IOT_SUBNET` and `IOT_SUBNET` → `LAN` (established/related return traffic stays allowed);
+  5. block `IOT_SUBNET` → WAN, except: the matrix's daily timezone lookup
+     (HTTPS to `api.ipify.org` and `timeapi.io`, or set a manual UTC offset in its
+     Config tab and skip this), plus NTP if you have no LAN NTP server.
+- **AWTRIX login** (NG): `PUT /api/v1/system` with
+  `{"authEnabled":true,"authUser":"...","authPass":"..."}` applies at once,
+  no reboot. Every request then needs HTTP Basic Auth, *including setup mode*:
+  store the password before you switch it on (a lost one means a reflash).
+  In n8n, create an **HTTP Basic Auth** credential and select it in every
+  `Push to Clock*` / `Clear Clock*` node *before* enabling the login on the
+  clock (the extra header is ignored until then). Basic Auth over plain HTTP
+  only stops casual pushes; the VLAN rules are the real boundary.
+- **n8n**: reach it over HTTPS (a reverse proxy with a LAN certificate) or
+  from localhost. `sync_icons.py` refuses plain HTTP to a non-loopback host
+  unless `.env` has `n8nAllowHttp=1`.
+- **n8n encryption key**: credentials (OpenSky OAuth2, Basic Auth) are
+  encrypted with `N8N_ENCRYPTION_KEY`, or with the key n8n generated in
+  `~/.n8n/config` if that variable is unset. Check which one you have
+  (`docker exec <n8n> printenv N8N_ENCRYPTION_KEY | wc -c`, or look for
+  `encryptionKey` in `~/.n8n/config` inside the container's volume) and back it
+  up with the database; neither is useful without the other.
+
 ### Backup, update and rollback
 
 - **Before any firmware change, back up the settings:**

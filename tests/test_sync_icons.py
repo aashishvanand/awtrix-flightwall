@@ -109,6 +109,46 @@ class Api(unittest.TestCase):
             si.api("GET", "/x")
 
 
+class _KeepAliveHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    peers = set()
+
+    def do_GET(self):
+        _KeepAliveHandler.peers.add(self.client_address)
+        body = json.dumps({"path": self.path}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        if self.path.endswith("/drop"):
+            # Close after answering without announcing it, like a server
+            # timing out an idle keep-alive connection.
+            self.close_connection = True
+
+    def log_message(self, *a):
+        pass
+
+
+class KeepAlive(unittest.TestCase):
+    def test_connection_reused_and_reconnects(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _KeepAliveHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        si._drop_connection()
+        self.addCleanup(si._drop_connection)
+        with mock.patch.object(si, "load_env", return_value=(base, "k")):
+            for i in range(5):
+                self.assertEqual(si.api("GET", f"/x{i}"), {"path": f"/api/v1/x{i}"})
+            self.assertEqual(len(_KeepAliveHandler.peers), 1)  # one TCP connection for all five
+            si.api("GET", "/drop")
+            # The reused socket is now dead server-side; a call that is not
+            # retried still succeeds through the one reconnect.
+            self.assertEqual(si.api("GET", "/after", retry=False), {"path": "/api/v1/after"})
+
+
 class Paginate(unittest.TestCase):
     def test_follows_cursor(self):
         pages = [{"data": [1, 2], "nextCursor": "c1"}, {"data": [3], "nextCursor": None}]

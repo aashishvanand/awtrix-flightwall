@@ -54,7 +54,15 @@ def convert(path, out_path, mode="emblem", size=8):
     render(prepare(path, mode), out_path, size)
 
 
-def prepare(path, mode="emblem"):
+def has_transparent_background(alpha, min_fraction=0.02):
+    """True when a meaningful share of the image -- and its border -- is
+    transparent, i.e. the logo sits on transparency rather than on white."""
+    transparent = alpha <= 15
+    border = np.concatenate([transparent[0], transparent[-1], transparent[:, 0], transparent[:, -1]])
+    return transparent.mean() >= min_fraction and border.mean() >= 0.5
+
+
+def prepare(path, mode="emblem", alpha_aware=True):
     """
     Crops a source tail logo (.webp) and flattens it onto black. The result
     is size-independent: render() it at every icon size instead of
@@ -65,6 +73,12 @@ def prepare(path, mode="emblem"):
                   making symbols (birds, cranes, flags, kapok flowers) large and legible on the display.
       - 'fin':    Smart tailfin. Preserves the full tailfin shape while trimming empty margins and centering.
       - 'tight':  Strict bounding box crop of non-transparent content.
+
+    alpha_aware: on a source with a transparent background, every opaque
+    pixel is content -- white parts of the logo included. Only a source
+    without transparency (logo on solid white) uses the near-white test to
+    find the background. False restores the old "opaque and not near-white"
+    rule everywhere.
     """
     _check_mode(mode)
     img = Image.open(path).convert("RGBA")
@@ -72,9 +86,12 @@ def prepare(path, mode="emblem"):
     alpha = arr[:, :, 3]
     rgb = arr[:, :, :3]
 
-    # 1. Base content bounding box (non-white, opaque)
+    # 1. Base content bounding box
     nonwhite = np.any(rgb < 245, axis=2)
-    content = (alpha > 15) & nonwhite
+    if alpha_aware and has_transparent_background(alpha):
+        content = alpha > 15
+    else:
+        content = (alpha > 15) & nonwhite
     ys, xs = np.where(content)
     if len(xs) == 0:
         bbox = (0, 0, img.width, img.height)
