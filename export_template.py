@@ -9,7 +9,7 @@ Generates the committed per-clock n8n templates from the live workflow copy
 
 The live workflow drives every display from one poll (splitting it would
 multiply OpenSky/FR24 calls), so each template is that workflow pruned to one
-clock: the other displays' nodes, the live-only missing-icon debug log and
+clock: the other displays' nodes, the live-only missing-icon debug log, the alert email and
 every Config field nothing reads any more are removed. Every location- and
 instance-specific value is replaced by a placeholder.
 
@@ -34,9 +34,11 @@ SOURCE = os.path.join(HERE, "n8n_aircraft_workflow.local.json")
 TRIGGER = "Every 30s"
 CONFIG = "Config (edit per location)"
 
-# Local debugging only -- logs airlines that fell back to the generic tail to
-# the missing_tailfin data table. Never shipped in a template.
-LIVE_ONLY_NODES = ["Missing Icon?", "Missing Icon Row", "Log Missing Icon (Data Table)"]
+# Never shipped in a template: the missing-icon debug log (airlines that fell
+# back to the generic tail, logged to the missing_tailfin data table) and the
+# author's alert email (a private Worker URL and credential). Templates leave
+# Health Alert unconnected for the user's own notifier.
+LIVE_ONLY_NODES = ["Missing Icon?", "Missing Icon Row", "Log Missing Icon (Data Table)", "Send Alert Email"]
 
 # Exact code edits for the templates, (node, parameter, old, new). In the live
 # workflow Build Payload also outputs iconCode for the missing-icon log; the
@@ -335,6 +337,10 @@ def build(live, env):
     written if any template fails a check."""
     env_secrets = {v for k, v in env.items()
                    if k in ("n8n", "clientId", "clientSecret", "n8nurl", "n8nworkflow") and v}
+    # Live-only nodes' URLs (the alert Worker) must not reach a template either.
+    env_secrets |= {n["parameters"]["url"] for n in live["nodes"]
+                    if n["name"] in LIVE_ONLY_NODES and isinstance(n["parameters"].get("url"), str)
+                    and not n["parameters"]["url"].startswith("=")}
     out = []
     for display, (filename, name) in TEMPLATES.items():
         wf = prune(copy.deepcopy(live), display)

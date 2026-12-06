@@ -1,8 +1,10 @@
 # TODO
 
 Open items from the security/performance review and the 2026-12-04 follow-up
-review. Completed items were removed on 2026-12-05;
-everything still here is open or partly done.
+review. Completed items were removed on 2026-12-05 and 2026-12-06 (failure
+monitoring now emails Health Alert items and failed executions; the old
+OpenSky keys are gone from `.env`). Everything still here is open or partly
+done.
 
 ## Review follow-ups (2026-12-04)
 
@@ -10,30 +12,19 @@ Findings from the follow-up correctness, security, firmware, and UI review.
 Fix workflow items in the live n8n workflow first, then update both local
 copies and regenerate the committed templates with `export_template.py`.
 
-### Correctness and reliability
-
-- [ ] **Add failure monitoring (high).** *(partly done)* Handled HTTP failures become normal
-  output, so error-execution retention does not reliably capture them. Add an
-  n8n Error Trigger workflow, consecutive source/push failure counters and
-  alerts, and a heartbeat/dead-man's-switch. Record the last successful push
-  per display.
-  *Done (live in n8n since 2026-12-05): per-source and per-display failure counters, last
-  successful push per display, and a Health Alert node that emits alert and
-  recovery items. Still open: connect a notifier to Health Alert, set up an
-  Error Trigger workflow, and add an external heartbeat.*
-
 ### Firmware, security, and UI
 
-- [ ] **Test AWTRIX NG 1.3.0 before rollout.** The repo is tested on
-  1.2.2/1.2.3; 1.3.0 is listed upstream with no breaking changes. Upgrade one
-  clock first and verify data-URL icons, TC002 layouts, auth, push/clear,
-  timekeeping, and rollback before updating the compatibility matrix.
-- [ ] **Use firmware staleness support where available (medium).** Add
-  `lifetimeMs` (for example 15 minutes with the five-minute re-push) and
-  `lifetimeExpiry: "mark"` or `"remove"` so an n8n/network failure cannot leave
-  an aircraft displayed forever. Verify support on the installed 1.2.x
-  versions.
-  *Not done: needs a test on the clocks first (an unsupported key could be ignored, or rejected). The workflow already force re-pushes every 5 minutes (`REPUSH_MS`), so `lifetimeMs: 900000` is safe to add once 1.2.x is confirmed to honour it.*
+- [ ] **Finish the AWTRIX NG 1.3.0 rollout.** *(partly done)* TC002 runs
+  1.3.0 (checked 2026-12-06): the layout, data-URL icon, push/clear and
+  `lifetimeMs` all work. Still open: TC001 is on 1.2.3 (and was offline on
+  2026-12-06); upgrade it, then check its data-URL icon, timekeeping and
+  rollback before calling both clocks 1.3.0 in the README.
+- [ ] **Firmware staleness on TC001 (medium).** *(partly done)* TC002 has sent
+  `lifetimeMs: 900000` with `lifetimeExpiry: "remove"` since 2026-12-06 (3x the
+  5-minute `REPUSH_MS`), so it drops a stale aircraft by itself; tested with a
+  60s throwaway app first. Still open: add the same to **Build Payload** for
+  TC001 once it runs 1.3.0 (1.2.x may reject unknown keys with a 422; test
+  first).
 - [ ] **Polish scrolling and configurability (low).** On TC001 test `repeat: 1`
   or explicit scroll settings so long text finishes; consider colored
   callsign/route fragments. On TC002 verify long-route scrolling and consider
@@ -48,25 +39,24 @@ copies and regenerate the committed templates with `export_template.py`.
   workflow. The frozen stock-TC002 template still makes a second unbounded
   FR24 request and has no push dedupe; backport the newer design or keep a
   prominent legacy warning.
-  *Partly done (2026-12-05): the matrix scroll reset is fixed in Mini Flightwall firmware 1.4.0 (a re-push only restarts lines that changed; not flashed yet); the stock template has a prominent legacy warning in the README. Still open: scrub the local `matrix64-setup` branch before publishing (a history rewrite, left for you).*
-- [ ] **Remove the unused OpenSky copy from `.env` (medium).** No code reads
-  `clientId`/`clientSecret` any more (OpenSky uses the n8n OAuth2 credential);
-  delete them, then rotate the secret (Security #1). The FR24 feed is now
-  parsed by a schema-checked `parseFr24Row()` with recorded fixtures, and a
-  format change counts as an FR24 failure (Health Alert).
+  *Partly done (2026-12-05): the matrix scroll reset is fixed in Mini Flightwall firmware 1.4.0 (a re-push only restarts lines that changed; on the matrix since 2026-12-05); the stock template has a prominent legacy warning in the README. Still open: scrub the local `matrix64-setup` branch before publishing (a history rewrite, left for you).*
 
 ## Security
 
-### 1. Plaintext secrets in the workflow and execution history (high)
-`n8n_aircraft_workflow.local.json` keeps `OPENSKY_CLIENT_SECRET`, `N8N_API_KEY`, `MISSING_ICON_TABLE_ID` and `N8N_URL` in the Config node. Config output is saved with every execution, so these are written to the n8n executions DB every 30s. `Get/Refresh OpenSky Token` also outputs `access_token`, which gets stored too.
+### 1. Old secrets in the n8n execution history (high)
+*Fixed in the workflow (checked 2026-12-06):* the Config node holds no secrets,
+OpenSky uses the n8n OAuth2 credential, and the missing-icon log uses the
+native Data Table node, so no API key or token is written to executions any
+more. Older executions, saved every 30s before the change, still contain the
+OpenSky client secret, the n8n API key and OpenSky access tokens.
 
 - [ ] Verify `N8N_ENCRYPTION_KEY` is set and backed up.
-- [ ] Rotate the OpenSky secret and the n8n API key after migrating.
+- [ ] Rotate the OpenSky secret and the n8n API key (the old values are in past executions and the removed `.env` keys).
 
 ### 4. Plain HTTP and unauthenticated LAN control (medium)
 *Concrete rules and the AWTRIX login steps are in README "Network hardening".
 TC002 already uses a LAN NTP server; its AWTRIX login is off (checked 2026-12-05).*
-n8n is reached over plain HTTP on the LAN, and `Log Missing Icon` sends the API key in a header. The clocks and matrix accept unauthenticated `PUT /api/v1/apps/pushed/...` / `POST /api/display`.
+n8n is reached over plain HTTP on the LAN (the API key used by `sync_icons.py` crosses it in a header). The clocks and matrix accept unauthenticated `PUT /api/v1/apps/pushed/...` / `POST /api/display`.
 
 - [ ] Firewall the clocks/matrix so only the n8n host can reach them.
 - [ ] Use HTTPS or localhost for n8n.

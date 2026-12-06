@@ -24,7 +24,7 @@ Schedule Trigger (n8n, every 30s)
 ## Hardware / firmware
 
 **Supported firmware:** [AWTRIX NG](https://blueforcer.github.io/awtrix-ng/) — tested on a Ulanzi TC001
-(classic ESP32, 4MB flash, AWTRIX NG 1.2.3) and a Ulanzi TC002 (AWTRIX NG 1.2.2,
+(classic ESP32, 4MB flash, AWTRIX NG 1.2.3) and a Ulanzi TC002 (AWTRIX NG 1.3.0,
 installed with the [TC002 USB installer](https://blueforcer.github.io/awtrix-ng/tc002/getting-started/tc002/)).
 The steps below are for the TC001.
 
@@ -113,7 +113,7 @@ lock it down:
   docs) — it keeps settings. `erase_flash` + `write_flash` above is for
   clean installs and recovery only: it wipes settings, which you then
   restore with `PATCH /api/v1/settings` from the backup.
-- **Update one clock first** (this repo is tested on NG 1.2.2/1.2.3), check
+- **Update one clock first** (this repo is tested on NG 1.2.3 on the TC001 and 1.3.0 on the TC002), check
   icons, the TC002 layout, push/clear and the time, then do the rest.
 - **Rollback** = USB-flash the recorded known-good image (erase + write,
   as above) and restore the settings backup.
@@ -177,7 +177,7 @@ across rows (`sync_icons.py` enforces it); leave it blank rather than guess —
 a wrong designator shows the wrong logo, a blank one just falls through to
 IATA or the generic tail.
 
-Both clocks run AWTRIX NG 1.2.x and get the icon as a data URL:
+Both clocks run AWTRIX NG 1.2.x or later and get the icon as a data URL:
 `data:image/gif;base64,<icon8>` on the TC001. 1.2.x rejects bare base64 with
 422 `invalid icon`. (1.1.2 was the other way round: it decoded the whole
 string as base64, so the prefix corrupted the icon and it was silently dropped.
@@ -274,7 +274,7 @@ nodes and Config fields:
 | Template | For |
 |---|---|
 | `n8n_tc001_aircraft_workflow.json` | TC001 on AWTRIX NG |
-| `n8n_tc002_aircraft_workflow.json` | TC002 on AWTRIX NG 1.2.2+ (recommended): a 52x16 `layout`, logo box on the left, callsign over route |
+| `n8n_tc002_aircraft_workflow.json` | TC002 on AWTRIX NG 1.3.0+ (recommended): a 52x16 `layout`, logo box on the left, callsign over route. Sends `lifetimeMs` (15 min), so the clock drops a stale aircraft by itself if n8n stops; on 1.2.x, if pushes fail with 422, delete `lifetimeMs`/`lifetimeExpiry` from **Build Payload TC002** |
 | `n8n_tc002_ulanzi_firmware_aircraft_workflow.json` | TC002 on the stock Ulanzi firmware: `POST /api/custom?name=adsb`, see `TC002-PUSH-NOTES.md` |
 
 > **Legacy:** the stock-firmware template is a frozen copy from before the
@@ -444,7 +444,6 @@ Icon/logo changes never need a workflow change — they go into the
 | `n8nurl` | n8n `host:port` |
 | `n8nworkflow` | Id of the live aircraft workflow |
 | `n8nAllowHttp` | Optional. `1` lets `sync_icons.py` send the API key over plain HTTP to a non-local `n8nurl` (a trusted LAN). Without it, that's refused |
-| `clientId` / `clientSecret` | OpenSky API client (same values as the `OpenSky API` n8n credential) |
 
 Keep it private: `chmod 600 .env` (and `chmod 600` the `.local.json`
 workflow copy, which holds your coordinates and device IPs).
@@ -555,9 +554,13 @@ forward the key.
     health is under `health.opensky`, `health.fr24` and `health.upstream`.
 11. **Health Alert** — outputs one item per alert: both feeds down for 10
     polls, a display failing 10 pushes in a row, or that display recovering.
-    Nothing else uses it. **Connect a notification node** (ntfy, email,
-    Telegram, ...) to its output to get told. For crashes it can't see, also
-    set an n8n *Error Workflow* (Workflow settings) built on an Error Trigger.
+    Each item has `host`, `severity` (`warning`, or `ok` for a recovery),
+    `title`, `message`, `source` and `at`. In the templates nothing uses it:
+    **connect a notification node** (ntfy, email, Telegram, ...) to its output
+    to get told. (The author's live workflow posts it to an email Worker.) For
+    crashes it can't see, also set an n8n *Error Workflow* (Workflow settings)
+    built on an Error Trigger; throttle it, since a broken workflow fails every
+    30s.
 
 Remember to flip the workflow to **Active** in n8n once it's configured — it
 imports inactive by default.

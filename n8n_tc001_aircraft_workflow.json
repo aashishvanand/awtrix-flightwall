@@ -448,7 +448,7 @@
                 -80
             ],
             "parameters": {
-                "jsCode": "// Runs after Push to Clock. Its onError (continue) turns a failed request into an\n// item with `error`. Commits the dedupe signature Build Payload prepared only\n// once the display accepted the push, and keeps per-display health in workflow\n// static data: consecutive failures, last error, last successful push and\n// which aircraft it showed (lastShownKey in Nearest Aircraft is only what was\n// *selected*). Emits an alert item for Health Alert on the ALERT_AFTER-th\n// consecutive failure and on recovery after that; nothing otherwise.\nconst DISPLAY = 'tc001';\nconst LABEL = 'TC001';\nconst ALERT_AFTER = 10; // consecutive failed pushes\nconst sd = $getWorkflowStaticData('global');\nconst health = sd.health || (sd.health = {});\nconst h = health[DISPLAY] || (health[DISPLAY] = { failures: 0 });\nconst pending = sd.pendingPush && sd.pendingPush[DISPLAY];\nif (sd.pendingPush) delete sd.pendingPush[DISPLAY];\nconst res = $input.first().json || {};\nconst now = Date.now();\n\nif (res.error) {\n  delete sd[`${DISPLAY}Push`]; // no dedupe: push again on the next poll\n  h.failures += 1;\n  h.lastErrorAt = now;\n  h.lastError = String((res.error && res.error.message) || res.error).slice(0, 200);\n  if (h.failures !== ALERT_AFTER) return [];\n  return [{ json: { alert: true, alertSource: LABEL,\n    alertMessage: `${LABEL}: ${ALERT_AFTER} pushes in a row failed (${h.lastError})` } }];\n}\n\nconst recovered = h.failures >= ALERT_AFTER;\nif (pending) sd[`${DISPLAY}Push`] = { sig: pending.sig, at: now };\nh.failures = 0;\nh.lastPushAt = now;\nh.lastPushedKey = pending ? pending.key : ($('Nearest Aircraft').first().json.key || null);\nif (!recovered) return [];\nreturn [{ json: { alert: true, alertSource: LABEL, alertMessage: `${LABEL}: pushes are working again` } }];\n"
+                "jsCode": "// Runs after Push to Clock. Its onError (continue) turns a failed request into an\n// item with `error`. Commits the dedupe signature Build Payload prepared only\n// once the display accepted the push, and keeps per-display health in workflow\n// static data: consecutive failures, last error, last successful push and\n// which aircraft it showed (lastShownKey in Nearest Aircraft is only what was\n// *selected*). Emits an alert item for Health Alert on the ALERT_AFTER-th\n// consecutive failure and on recovery after that; nothing otherwise.\nconst DISPLAY = 'tc001';\nconst LABEL = 'TC001';\nconst ALERT_AFTER = 10; // consecutive failed pushes\nconst sd = $getWorkflowStaticData('global');\nconst health = sd.health || (sd.health = {});\nconst h = health[DISPLAY] || (health[DISPLAY] = { failures: 0 });\nconst pending = sd.pendingPush && sd.pendingPush[DISPLAY];\nif (sd.pendingPush) delete sd.pendingPush[DISPLAY];\nconst res = $input.first().json || {};\nconst now = Date.now();\n\nif (res.error) {\n  delete sd[`${DISPLAY}Push`]; // no dedupe: push again on the next poll\n  h.failures += 1;\n  h.lastErrorAt = now;\n  h.lastError = String((res.error && res.error.message) || res.error).slice(0, 200);\n  if (h.failures !== ALERT_AFTER) return [];\n  return [{ json: { alert: true, alertSource: LABEL,\n    alertMessage: `${LABEL}: ${ALERT_AFTER} pushes in a row failed (${h.lastError})` } }];\n}\n\nconst recovered = h.failures >= ALERT_AFTER;\nif (pending) sd[`${DISPLAY}Push`] = { sig: pending.sig, at: now };\nh.failures = 0;\nh.lastPushAt = now;\nh.lastPushedKey = pending ? pending.key : ($('Nearest Aircraft').first().json.key || null);\nif (!recovered) return [];\nreturn [{ json: { alert: true, alertRecovered: true, alertSource: LABEL, alertMessage: `${LABEL}: pushes are working again` } }];\n"
             }
         },
         {
@@ -461,7 +461,7 @@
                 400
             ],
             "parameters": {
-                "jsCode": "// Collects alerts: Nearest Aircraft (both position feeds down for ~5 min, via\n// Sky Empty?'s false branch) and the Record Push nodes (a display failing, or\n// recovering). One item per alert, nothing otherwise -- connect a notification\n// node (ntfy, email, Telegram, ...) to this node's output to be told. Left\n// unconnected it does nothing; the counters stay in workflow static data.\nreturn $input.all()\n  .filter(i => i.json.alert)\n  .map(i => ({ json: { source: i.json.alertSource, message: i.json.alertMessage, at: new Date().toISOString() } }));\n"
+                "jsCode": "// Collects alerts: Nearest Aircraft (both position feeds down for ~5 min, via\n// Sky Empty?'s false branch) and the Record Push nodes (a display failing, or\n// recovering), and shapes each one for the notifier: one item per alert,\n// nothing otherwise. The live workflow emails them through Send Alert Email;\n// the templates leave this node unconnected -- connect any notification node\n// (ntfy, email, Telegram, ...) to its output. The counters stay in workflow\n// static data either way.\nreturn $input.all()\n  .filter(i => i.json.alert)\n  .map(i => {\n    const recovered = i.json.alertRecovered === true;\n    return { json: {\n      host: 'aircraft-display',\n      severity: recovered ? 'ok' : 'warning',\n      title: `Aircraft display: ${i.json.alertSource} ${recovered ? 'recovered' : 'failing'}`,\n      message: i.json.alertMessage,\n      source: i.json.alertSource,\n      at: new Date().toISOString(),\n    } };\n  });\n"
             }
         }
     ],
@@ -648,6 +648,11 @@
                         "index": 0
                     }
                 ]
+            ]
+        },
+        "Health Alert": {
+            "main": [
+                []
             ]
         }
     },
