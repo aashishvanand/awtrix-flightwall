@@ -65,7 +65,7 @@ DISPLAY_NODES = {
     "tc002": ["Build Payload TC002", "Push to Clock 2 (TC002)", "Record Push (TC002)", "Clear Clock 2 (TC002)"],
     # The 64x64 matrix has its own template in the Mini Flightwall repo.
     "matrix": ["Lookup Aircraft (adsbdb)", "Merge Matrix Data", "Build Payload (Matrix64)",
-               "Push to Matrix", "Record Push (Matrix)", "Clear Matrix"],
+               "Build Playlist (Matrix64)", "Push to Matrix", "Record Push (Matrix)", "Clear Matrix"],
 }
 TEMPLATES = {
     "tc001": ("n8n_tc001_aircraft_workflow.json", "Ulanzi TC001 - Aircraft Overhead"),
@@ -81,6 +81,8 @@ CONFIG_PLACEHOLDERS = {
     "HOME_LAT": 0,
     "HOME_LON": 0,
     "RADIUS_DEG": None,  # not location-identifying; kept as-is
+    "BEARING_MIN_DEG": None,  # bearing window; 0 -> 360 (off) in the template
+    "BEARING_MAX_DEG": None,
     "CLOCK_IP": "YOUR_CLOCK_IP",
     "CLOCK2_IP": "YOUR_CLOCK2_IP",
     "MATRIX_IP": "YOUR_MATRIX_IP",

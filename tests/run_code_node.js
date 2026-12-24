@@ -1,6 +1,6 @@
 // Runs one n8n Code node's jsCode outside n8n, for tests.
-// stdin: { code, nodes: { "<node name>": [json, ...] }, input: [json, ...], staticData: {} }
-// stdout: { result, staticData } or { error }
+// stdin: { code, nodes: { "<node name>": [json, ...] }, input: [json, ...], staticData: {}, http: {} }
+// stdout: { result, staticData, requests } or { error }
 const fs = require('fs');
 
 const spec = JSON.parse(fs.readFileSync(0, 'utf8'));
@@ -18,13 +18,22 @@ const input = (spec.input || []).map(json => ({ json }));
 const $input = { first: () => input[0], all: () => input };
 const staticData = spec.staticData || {};
 const $getWorkflowStaticData = () => staticData;
+// spec.http: { "<url>": { status, body } } answers those URLs (status >= 400
+// throws like n8n's helper does); every other request sees the network down.
+// Each requested URL is recorded in the output's `requests`.
+const requests = [];
 const helpers = {
-  // Code nodes that call out (Lookup Aircraft) see the network as down.
-  httpRequest: async () => { throw Object.assign(new Error('offline in tests'), { httpCode: 'ECONNREFUSED' }); },
+  httpRequest: async opts => {
+    requests.push(opts.url);
+    const hit = spec.http && spec.http[opts.url];
+    if (!hit) throw Object.assign(new Error('offline in tests'), { httpCode: 'ECONNREFUSED' });
+    if (hit.status >= 400) throw Object.assign(new Error(`HTTP ${hit.status}`), { httpCode: String(hit.status) });
+    return hit.body;
+  },
 };
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const fn = new AsyncFunction('$', '$input', '$getWorkflowStaticData', spec.code);
 fn.call({ helpers }, $, $input, $getWorkflowStaticData)
-  .then(result => process.stdout.write(JSON.stringify({ result, staticData })))
+  .then(result => process.stdout.write(JSON.stringify({ result, staticData, requests })))
   .catch(e => process.stdout.write(JSON.stringify({ error: String((e && e.stack) || e) })));

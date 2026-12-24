@@ -320,6 +320,7 @@ Config fields:
 |---|---|
 | `HOME_LAT` / `HOME_LON` | Your coordinates — used as the center of the aircraft search radius |
 | `RADIUS_DEG` | Bounding-box half-width in degrees (`0.15` ≈ 15km) |
+| `BEARING_MIN_DEG` / `BEARING_MAX_DEG` | Optional viewing window: only aircraft whose bearing from home is between these (clockwise from min, so `300`/`60` wraps through north) are shown. `0`/`360` (the default) turns it off. Applies to every display; emergency squawks ignore it |
 | `CLOCK_IP` | TC001 (AWTRIX NG) static IP |
 | `CLOCK2_IP` | TC002 static IP |
 | `MATRIX_IP` | 64x64 matrix (Mini Flightwall) static IP |
@@ -475,7 +476,11 @@ forward the key.
    (`ROTATION_RADIUS_KM`, genuinely overhead), each cycle advances to the next
    one by distance (remembered as `lastShownKey` in workflow static data), so a
    second aircraft isn't hidden behind the closest; when none is that close,
-   it shows the single closest one in the search box. Altitude leaves this
+   it shows the single closest one in the search box. Two things override
+   that: an aircraft squawking 7500/7600/7700 anywhere in the box is shown
+   every cycle until the squawk clears (`emergency: true`; squawk from OpenSky
+   index 14 or FR24 field 6), and the optional bearing window
+   (`BEARING_MIN_DEG`/`BEARING_MAX_DEG`) drops everything outside it. Altitude leaves this
    node already in feet (`altitudeFt`: OpenSky reports metres, FR24 feet) and
    callsigns trimmed and upper-cased. It also reports a `state`:
    - `AIRCRAFT`: one was picked.
@@ -491,7 +496,10 @@ forward the key.
    bounds feed from step 2 already carries each aircraft's route (fields
    11/12) and airline ICAO designator (field 18), matched on the aircraft's
    icao24 hex first and the normalized callsign second. The callsign is
-   URL-encoded into the adsbdb request.
+   URL-encoded into the adsbdb request. It's a Code node that caches each
+   callsign's route in workflow static data (`adsbdbRoute`) for 1h, 30 min
+   when adsbdb has no record (its 404, passed on as `unknown callsign`);
+   network errors aren't cached.
    (The matrix branch's **Lookup Aircraft (adsbdb)** caches each airframe's
    registration/type in workflow static data for 6h, 1h for unknown hexes.)
 6. **Compare Routes** (Code node) — adsbdb and hexdb.io both resolve routes
