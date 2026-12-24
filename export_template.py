@@ -86,13 +86,20 @@ CONFIG_PLACEHOLDERS = {
     "RADIUS_DEG": None,  # not location-identifying; kept as-is
     "BEARING_MIN_DEG": None,  # not secret, but reset by CONFIG_DEFAULTS
     "BEARING_MAX_DEG": None,
+    "ROTATION_RADIUS_KM": None,
+    "FLIGHT_COLOR": None,
+    "ROUTE_COLOR": None,
+    "CLOCK_DURATION_S": None,
+    "CLOCK2_DURATION_S": None,
     "CLOCK_IP": "YOUR_CLOCK_IP",
     "CLOCK2_IP": "YOUR_CLOCK2_IP",
     "MATRIX_IP": "YOUR_MATRIX_IP",
 }
 # Personal choices that aren't secret: templates ship the default, not the live
 # value. (Not placeholders: 0 and 360 would be hopeless as leak-check strings.)
-CONFIG_DEFAULTS = {"BEARING_MIN_DEG": 0, "BEARING_MAX_DEG": 360}
+CONFIG_DEFAULTS = {"BEARING_MIN_DEG": 0, "BEARING_MAX_DEG": 360, "ROTATION_RADIUS_KM": 8,
+                   "FLIGHT_COLOR": "#FFFFFF", "ROUTE_COLOR": "#3EE08A",
+                   "CLOCK_DURATION_S": 5, "CLOCK2_DURATION_S": 10}
 # Data Table nodes that pick their table by id get a placeholder named after
 # the node; credentials keep their name but lose this instance's id.
 TABLE_PLACEHOLDER = "YOUR_{}_TABLE_ID"

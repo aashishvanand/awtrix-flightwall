@@ -322,9 +322,14 @@ Config fields:
 | `HOME_LAT` / `HOME_LON` | Your coordinates — used as the center of the aircraft search radius |
 | `RADIUS_DEG` | Bounding-box half-width in degrees (`0.15` ≈ 15km) |
 | `BEARING_MIN_DEG` / `BEARING_MAX_DEG` | Optional viewing window: only aircraft whose bearing from home is between these (clockwise from min, so `300`/`60` wraps through north) are shown. `0`/`360` (the default) turns it off. Applies to every display; emergency squawks ignore it |
+| `ROTATION_RADIUS_KM` | Aircraft this close take turns on the display (default `8`, 0.5 to 50); if none is, the closest one is shown |
+| `FLIGHT_COLOR` / `ROUTE_COLOR` | Text colors on TC001 and TC002, as `#RRGGBB` (default `#FFFFFF` / `#3EE08A`) |
+| `CLOCK_DURATION_S` / `CLOCK2_DURATION_S` | Seconds the aircraft stays up in the TC001 / TC002 app rotation (default `5` / `10`, 1 to 300) |
 | `CLOCK_IP` | TC001 (AWTRIX NG) static IP |
 | `CLOCK2_IP` | TC002 static IP |
 | `MATRIX_IP` | 64x64 matrix (Mini Flightwall) static IP |
+
+An invalid display setting falls back to its default.
 
 Each template only has the fields its clock uses (`CLOCK_IP` *or*
 `CLOCK2_IP`); `MATRIX_IP` isn't in either. No secrets live in Config: OpenSky
@@ -541,18 +546,20 @@ forward the key.
 8. **Build Payload** — constructs the AWTRIX NG pushed-app JSON from the
    verified route, e.g.:
    ```json
-   { "text": "SQ123 SIN-KUL", "icon": "data:image/gif;base64,R0lGODdhCAAIAIQAA...", "durationMs": 5000, "textCase": "asTyped" }
+   { "text": [{ "text": "SQ123", "color": "#FFFFFF" }, { "text": " SIN-KUL", "color": "#3EE08A" }], "icon": "data:image/gif;base64,R0lGODdhCAAIAIQAA...", "durationMs": 5000, "textCase": "asTyped" }
    ```
    Falls back to callsign-only text if neither source has a trustworthy
    route, and to the generic `00` tail if there's no logo for the airline
-   (or the airline's row has no `icon8`; TC002 checks `icon16`).
+   (or the airline's row has no `icon8`). TC002 checks `icon16`, and without a
+   logo it drops the generic tail and gives the text the full width.
    The node outputs `{ payload, changed }` (plus `iconCode` in the live
    workflow, for the local-debug **Missing Icon?** branch, which logs each
    airline that fell back to `00` at most once an hour). `changed` is false
    when the payload is identical to the last one pushed: a re-PUT restarts
    the clock's scroll, so **Clock Payload Changed?** skips it, but it is still
    re-sent every 5 minutes in case the clock rebooted. **Build Payload TC002**
-   does the same by returning nothing. The new signature is only *prepared*
+   does the same by returning nothing, but re-sends every minute: on NG 1.3.0
+   an identical re-PUT doesn't restart the scroll. The new signature is only *prepared*
    here (`pendingPush` in static data). Nearest Aircraft resets all of this
    whenever the clocks are cleared.
 9. **Push to Clock** — `PUT http://<CLOCK_IP>/api/v1/apps/pushed/adsb` (with
@@ -560,7 +567,7 @@ forward the key.
    Clock** instead sends `DELETE http://<CLOCK_IP>/api/v1/apps/adsb`.
 10. **Record Push (TC001 / TC002 / Matrix)** — after each push. On success it
     commits the prepared dedupe signature, so a failed push is retried on the
-    very next poll instead of after the 5-minute backstop. It also keeps
+    very next poll instead of waiting for the next re-send. It also keeps
     per-display health in workflow static data (`health.tc001` etc.):
     consecutive failures, the last error, the last successful push and which
     aircraft it showed. `shownAt` only says what was *selected*. The feeds'
