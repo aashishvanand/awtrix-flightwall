@@ -165,6 +165,15 @@ class BuildTemplates(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "refusing to write"):
             et.build(wf, {})
 
+    def test_bearing_window_reset_to_off(self):
+        wf = workflow()
+        et.config_assignments(wf).extend([{"name": "BEARING_MIN_DEG", "value": 45}, {"name": "BEARING_MAX_DEG", "value": 135}])
+        next(n for n in wf["nodes"] if n["name"] == "Nearest Aircraft")["parameters"]["jsCode"] += \
+            f"\nconst b = [{C}.BEARING_MIN_DEG, {C}.BEARING_MAX_DEG];"
+        for filename, text, _ in et.build(wf, {}):
+            fields = {a["name"]: a["value"] for a in et.config_assignments(json.loads(text))}
+            self.assertEqual((fields["BEARING_MIN_DEG"], fields["BEARING_MAX_DEG"], fields["RADIUS_DEG"]), (0, 360, 0.15), filename)
+
     def test_other_displays_value_in_a_kept_node_stops_export(self):
         wf = workflow()
         next(n for n in wf["nodes"] if n["name"] == "Build Payload")["parameters"]["jsCode"] = \

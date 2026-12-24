@@ -90,7 +90,7 @@ class NearestAircraft(unittest.TestCase):
         self.assertEqual([len(a) for a in alerts], [0] * 9 + [1, 0, 0])
         out, sd = self.nearest({"error": "x"}, fr24_feed(), sd)
         self.assertEqual([(a["alertSource"], a["alertRecovered"]) for a in out["alerts"]], [("position feeds", True)])
-        self.assertIn("FR24 is answering again", out["alerts"][0]["alertMessage"])
+        self.assertEqual(out["alerts"][0]["alertMessage"], "FR24 is answering again.")
 
     def test_one_feed_down_alerts_once_and_on_recovery(self):
         os_ok, fr_ok, down = {"time": 1, "states": None}, fr24_feed(), {"error": "x"}
