@@ -21,11 +21,14 @@ leaks through. Both templates are built and checked before either is written.
 
 Usage:
   venv/bin/python export_template.py
+  venv/bin/python export_template.py --check   # only check the committed templates' wiring (CI)
 """
+import argparse
 import copy
 import json
 import os
 import re
+import sys
 import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -311,6 +314,21 @@ def scrub(wf, coords):
     return secrets
 
 
+def real_config_values(live, coords):
+    """Every real value in the live Config, including fields a template drops:
+    another display's IP can still sit in a comment of a node that is kept.
+    Home coordinates go into `coords`, as in scrub()."""
+    values = set()
+    for a in config_assignments(live):
+        if CONFIG_PLACEHOLDERS.get(a["name"], "") is None:
+            continue  # shipped as-is
+        if a["name"] in ("HOME_LAT", "HOME_LON"):
+            coords.add(float(a["value"]))
+        else:
+            values.add(str(a["value"]))
+    return values
+
+
 def normalize(wf, template_name):
     """Instance-independent, deterministic node ids; no webhook ids; an
     explicit poll interval rather than n8n's default."""
@@ -343,12 +361,14 @@ def build(live, env):
     env_secrets |= {n["parameters"]["url"] for n in live["nodes"]
                     if n["name"] in LIVE_ONLY_NODES and isinstance(n["parameters"].get("url"), str)
                     and not n["parameters"]["url"].startswith("=")}
+    live_coords = set()
+    live_values = real_config_values(live, live_coords)
     out = []
     for display, (filename, name) in TEMPLATES.items():
         wf = prune(copy.deepcopy(live), display)
         check(wf, filename)
-        coords = set()
-        secrets = (scrub(wf, coords) | env_secrets) - {""}
+        coords = set(live_coords)
+        secrets = (scrub(wf, coords) | live_values | env_secrets) - {""}
         normalize(wf, name)
         settings = {k: v for k, v in (wf.get("settings") or {}).items() if k in SETTINGS_KEEP}
         doc = {"name": name, "nodes": wf["nodes"], "connections": wf["connections"], "settings": settings}
@@ -363,7 +383,22 @@ def build(live, env):
     return out
 
 
-def main():
+def check_committed():
+    """The wiring check on the committed templates; needs no live copy or .env."""
+    for display in ("tc001", "tc002"):
+        filename = TEMPLATES[display][0]
+        with open(os.path.join(HERE, filename), encoding="utf-8") as f:
+            check(json.load(f), filename)
+        print(f"{filename}: wiring OK")
+
+
+def main(argv=()):
+    parser = argparse.ArgumentParser(description="Generate the committed n8n templates from the live workflow copy.")
+    parser.add_argument("--check", action="store_true",
+                        help="only check the committed templates' wiring; write nothing")
+    if parser.parse_args(argv).check:
+        check_committed()
+        return
     with open(SOURCE, encoding="utf-8") as f:
         live = json.load(f)
     for filename, text, summary in build(live, load_env()):
@@ -373,4 +408,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

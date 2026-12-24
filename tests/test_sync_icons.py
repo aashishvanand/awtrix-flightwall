@@ -202,6 +202,19 @@ class Backup(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.dirname(path)), ["b.json"])
 
 
+class IcaoCodes(unittest.TestCase):
+    def test_icao_argument_format(self):
+        self.assertEqual(si.parse_icao(["sq=SIA", "zz="]), {"sq": "sia", "zz": ""})
+        for bad in ("sq=SI", "sq=SIAX", "sq=S1A", "sq=Singapore"):
+            with self.subTest(bad), self.assertRaisesRegex(SystemExit, "three-letter"):
+                si.parse_icao([bad])
+
+    def test_codes_typed_with_capitals_are_lowercased(self):
+        rows = {"sq": {"code": "sq", "icao": "SIA ", "iata": "SQ", "name": "Singapore Airlines"},
+                "qr": {"code": "qr", "icao": "qtr", "iata": "qr", "name": "Qatar"}}
+        self.assertEqual(si.lowercase_codes(rows), {"sq": {**rows["sq"], "icao": "sia", "iata": "sq"}})
+
+
 class CodesValidation(unittest.TestCase):
     def test_codes_for_table_only_row_fails_cleanly(self):
         src = tempfile.mkdtemp()
