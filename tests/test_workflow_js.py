@@ -558,6 +558,11 @@ class TrackHealth(unittest.TestCase):
             _, sd = self.track("Clear Clock", {"error": err})
             self.assertEqual(sd["health"]["tc001Clear"]["failures"], 0)
 
+    def test_matrix_clear_404_is_a_failure(self):
+        # Its /api/clear always answers 200, so a 404 is the wrong device or firmware.
+        _, sd = self.track("Clear Matrix", {"error": {"message": "404 - not found", "httpCode": "404"}})
+        self.assertEqual(sd["health"]["matrixClear"]["failures"], 1)
+
     def test_feed_alerts_reach_health_alert(self):
         alert = {"alert": True, "alertSource": "FR24", "alertMessage": "m"}
         out, _ = self.track("Nearest Aircraft", {"found": True, "alerts": [alert]})
