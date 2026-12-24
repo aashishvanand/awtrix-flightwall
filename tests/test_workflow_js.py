@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -132,6 +133,13 @@ class NearestAircraft(unittest.TestCase):
                               fr24_feed(rows[0]))
         self.assertEqual((out["callsign"], out["squawk"]), ("OLD1", None))
 
+    def test_rotation_radius_from_config(self):
+        states = {"time": 1, "states": [opensky("aaa111", "A1", 1.01, 103.0, 1000), opensky("bbb222", "B1", 1.05, 103.0, 1000)]}
+        for radius, pool in ((3, 1), (8, 2), (None, 2), (-1, 2), ("x", 2)):  # B1 is ~5.6 km out
+            nodes = {CONFIG: [{**HOME, "ROTATION_RADIUS_KM": radius}], "Fetch Nearby States": [states],
+                     "Fetch Nearby States (FR24)": [fr24_feed()]}
+            self.assertEqual(len(run(self.js, nodes)[0][0]["livePool"]), pool, radius)
+
     def test_rotation_shows_everyone_while_two_swap_places(self):
         sd, shown = {}, []
         for i in range(12):
@@ -252,21 +260,46 @@ class BuildAndRecordPush(unittest.TestCase):
     record1 = code(T1, "Record Push (TC001)")
 
     def nodes(self):
-        return {"Nearest Aircraft": [NEAREST], "Compare Routes": [CMP], "Lookup Icon": ICON_ROWS}
+        return {CONFIG: [{}], "Nearest Aircraft": [NEAREST], "Compare Routes": [CMP], "Lookup Icon": ICON_ROWS}
 
     def test_empty_icon_column_falls_back_to_generic(self):
         out, _ = run(self.build1, self.nodes())
         self.assertEqual(out[0]["payload"]["icon"], "data:image/gif;base64,ZZ8")
         out, _ = run(self.build2, self.nodes())
-        icon = next(r for r in out[0]["layout"]["regions"] if r["id"] == "icon")
-        self.assertEqual(icon["icon"], "data:image/gif;base64,ZZ16")
-        self.assertEqual(out[0]["layout"]["regions"][1]["text"], "SIA12")  # ATC callsign, not adsbdb's
+        regions = {r["id"]: r for r in out[0]["layout"]["regions"]}
+        self.assertEqual(set(regions), {"callsign", "route"})  # TC002: no generic tail, full-width text
+        self.assertEqual((regions["callsign"]["box"], regions["route"]["box"]), ([0, 0, 52, 8], [0, 8, 52, 8]))
+        self.assertEqual(regions["callsign"]["text"], "SIA12")  # ATC callsign, not adsbdb's
+
+    def test_tc002_keeps_a_real_logo(self):
+        rows = [ICON_ROWS[0], {**ICON_ROWS[1], "icon16": "SQ16"}]
+        regions = run(self.build2, {**self.nodes(), "Lookup Icon": rows})[0][0]["layout"]["regions"]
+        self.assertEqual((regions[0]["icon"], regions[1]["box"]), ("data:image/gif;base64,SQ16", [18, 0, 34, 8]))
+
+    def test_display_settings_and_fallbacks(self):
+        good = {"FLIGHT_COLOR": "#ff0000", "ROUTE_COLOR": " #0000FF ", "CLOCK_DURATION_S": 7, "CLOCK2_DURATION_S": 8}
+        bad = {"FLIGHT_COLOR": "red", "ROUTE_COLOR": "", "CLOCK_DURATION_S": 0, "CLOCK2_DURATION_S": "x"}
+        for cfg, colors, ms1, ms2 in ((good, ["#FF0000", "#0000FF"], 7000, 8000),
+                                      (bad, ["#FFFFFF", "#3EE08A"], 5000, 10000), ({}, ["#FFFFFF", "#3EE08A"], 5000, 10000)):
+            with self.subTest(cfg=cfg):
+                p1 = run(self.build1, {**self.nodes(), CONFIG: [cfg]})[0][0]["payload"]
+                p2 = run(self.build2, {**self.nodes(), CONFIG: [cfg]})[0][0]
+                self.assertEqual(([t["color"] for t in p1["text"]], p1["durationMs"]), (colors, ms1))
+                self.assertEqual(([r["color"] for r in p2["layout"]["regions"]], p2["durationMs"]), (colors, ms2))
+
+    def test_tc002_repushes_unchanged_content_every_minute(self):
+        now = int(time.time() * 1000)
+        _, sd = run(self.build2, self.nodes())
+        sig = sd["pendingPush"]["tc002"]["sig"]
+        for age_s, pushes in ((50, 0), (61, 1)):
+            out, _ = run(self.build2, self.nodes(), static={"tc002Push": {"sig": sig, "at": now - age_s * 1000}})
+            self.assertEqual(len(out), pushes, age_s)
 
     def test_both_clocks_show_the_same_identifier(self):
         for iata, want in (("SQ12", "SQ12"), (None, "SIA12")):
             nodes = {**self.nodes(), "Compare Routes": [{**CMP, "callsignIata": iata}]}
-            tc001 = run(self.build1, nodes)[0][0]["payload"]["text"]
-            tc002 = run(self.build2, nodes)[0][0]["layout"]["regions"][1]["text"]
+            tc001 = "".join(t["text"] for t in run(self.build1, nodes)[0][0]["payload"]["text"])
+            tc002 = next(r["text"] for r in run(self.build2, nodes)[0][0]["layout"]["regions"] if r["id"] == "callsign")
             self.assertEqual((tc001, tc002), (f"{want} SIN-KUL", want))
 
     def test_dedupe_committed_only_after_success(self):
@@ -470,8 +503,8 @@ class LookupRouteCache(unittest.TestCase):
         for feed in (fr24_feed(), {"error": "down"}):
             cmp = run(code(T1, "Compare Routes"), {"Nearest Aircraft": [nearest], "Lookup Route (adsbdb)": [route],
                                                    "Fetch Nearby States (FR24)": [feed]})[0][0]
-            nodes = {"Nearest Aircraft": [nearest], "Compare Routes": [cmp], "Lookup Icon": ICON_ROWS}
-            self.assertEqual(run(code(T1, "Build Payload"), nodes)[0][0]["payload"]["text"], "SIA12")
+            nodes = {CONFIG: [{}], "Nearest Aircraft": [nearest], "Compare Routes": [cmp], "Lookup Icon": ICON_ROWS}
+            self.assertEqual(run(code(T1, "Build Payload"), nodes)[0][0]["payload"]["text"], [{"text": "SIA12", "color": "#FFFFFF"}])
 
     def test_network_error_not_cached(self):
         out, sd, _ = self.lookup()
