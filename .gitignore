@@ -25,4 +25,7 @@ __pycache__
 airline_icons.backup.json
 missing_tailfin.backup.json
 
+# AWTRIX settings backups (contain WiFi and login secrets)
+clock-*-settings.json
+
 TODO.md

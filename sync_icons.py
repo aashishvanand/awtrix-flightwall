@@ -46,6 +46,7 @@ import io
 import ipaddress
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -373,6 +374,26 @@ def parse_pairs(values, what):
     return pairs
 
 
+def parse_icao(values):
+    """--icao CODE=ICAO pairs, lowercased: three letters, or empty to clear."""
+    pairs = {code: icao.lower() for code, icao in parse_pairs(values, "icao").items()}
+    bad = [f"{code}={icao}" for code, icao in pairs.items() if icao and not re.fullmatch(r"[a-z]{3}", icao)]
+    if bad:
+        raise SystemExit(f"--icao needs a three-letter ICAO designator (or empty to clear), got: {', '.join(bad)}")
+    return pairs
+
+
+def lowercase_codes(rows):
+    """Rows whose icao/iata was typed in the n8n UI with capitals or spaces,
+    fixed. Lookup Icon compares lowercase, so `SIA` would never match."""
+    fixed = {}
+    for code, row in rows.items():
+        clean = {c: row[c].strip().lower() for c in ("icao", "iata")}
+        if any(row[c] != v for c, v in clean.items()):
+            fixed[code] = {**row, **clean}
+    return fixed
+
+
 def main():
     parser = argparse.ArgumentParser(description="Sync TailFin logos into the n8n airline_icons data table.")
     parser.add_argument("--input", default=DEFAULT_INPUT, help="TailFin folder of <CODE>.webp tail logos")
@@ -393,7 +414,7 @@ def main():
     table_id = find_table(create=not args.dry_run)
     rows = read_rows(table_id) if table_id else {}
 
-    icao_set = {k: v.lower() for k, v in parse_pairs(args.icao, "icao").items()}
+    icao_set = parse_icao(args.icao)
     name_set = parse_pairs(args.name, "name")
     forced = {c.strip().lower() for c in args.codes.split(",") if c.strip()}
     # --codes re-converts, so it needs a source image; --icao/--name can also
@@ -419,9 +440,10 @@ def main():
     orphans = sorted(set(rows) - set(sources))
 
     # Build the rows that will be written.
+    recased = lowercase_codes(rows)
     changed = {}
-    for code in sorted(set(convert_cols) | set(icao_set) | set(name_set)):
-        row = dict(rows.get(code) or {
+    for code in sorted(set(convert_cols) | set(icao_set) | set(name_set) | set(recased)):
+        row = dict(recased.get(code) or rows.get(code) or {
             "code": code,
             # 2-char logo names are IATA codes; 3-letter ones are ICAO designators.
             "icao": code if len(code) == 3 and code.isalpha() else "",

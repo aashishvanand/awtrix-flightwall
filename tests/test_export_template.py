@@ -165,6 +165,22 @@ class BuildTemplates(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "refusing to write"):
             et.build(wf, {})
 
+    def test_bearing_window_reset_to_off(self):
+        wf = workflow()
+        et.config_assignments(wf).extend([{"name": "BEARING_MIN_DEG", "value": 45}, {"name": "BEARING_MAX_DEG", "value": 135}])
+        next(n for n in wf["nodes"] if n["name"] == "Nearest Aircraft")["parameters"]["jsCode"] += \
+            f"\nconst b = [{C}.BEARING_MIN_DEG, {C}.BEARING_MAX_DEG];"
+        for filename, text, _ in et.build(wf, {}):
+            fields = {a["name"]: a["value"] for a in et.config_assignments(json.loads(text))}
+            self.assertEqual((fields["BEARING_MIN_DEG"], fields["BEARING_MAX_DEG"], fields["RADIUS_DEG"]), (0, 360, 0.15), filename)
+
+    def test_other_displays_value_in_a_kept_node_stops_export(self):
+        wf = workflow()
+        next(n for n in wf["nodes"] if n["name"] == "Build Payload")["parameters"]["jsCode"] = \
+            "// same as on 10.9.8.6\nreturn [];"  # TC002's IP in a TC001-only node
+        with self.assertRaisesRegex(SystemExit, "t1.json: refusing to write"):
+            et.build(wf, {})
+
     def test_coordinate_check_ignores_unrelated_numbers(self):
         self.assertEqual(et.coordinate_leaks("12.0 0.15 123.4567 2.345678", {LAT, LON}), [])
         self.assertEqual(et.coordinate_leaks("x=-12.34", {-12.345}), ["-12.34"])
@@ -182,6 +198,13 @@ class BuildTemplates(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "Ghost"):
                 et.main()
         self.assertEqual(os.listdir(d), ["live.json"])  # TC001 passed, but wasn't written either
+
+
+class CommittedTemplates(unittest.TestCase):
+    def test_check_writes_nothing(self):
+        with mock.patch.object(et, "SOURCE", "/nonexistent"), mock.patch("builtins.print") as out:
+            et.main(["--check"])
+        self.assertEqual(out.call_count, 2)
 
 
 @unittest.skipUnless(os.path.exists(et.SOURCE), "live workflow copy not present (gitignored)")
