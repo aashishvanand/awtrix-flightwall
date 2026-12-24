@@ -600,7 +600,9 @@ def live(key, dist, **extra):
 @unittest.skipUnless(shutil.which("node") and os.path.exists(os.path.join(ROOT, LIVE)),
                      "node or the gitignored live workflow copy not present")
 class MatrixPlaylist(unittest.TestCase):
-    js = code(LIVE, "Build Playlist (Matrix64)")
+    @classmethod
+    def setUpClass(cls):  # not at import: the live copy is absent in CI
+        cls.js = code(LIVE, "Build Playlist (Matrix64)")
 
     def build(self, built, pool, static=None):
         nodes = {"Nearest Aircraft": [{"key": built["id"], "livePool": pool}]}
