@@ -212,7 +212,8 @@ touches the workflow, so there's nothing to publish or re-import afterwards.
   - `--codes sq,tr` — re-convert logos you've replaced in TailFin
   - `--icao CODE=ICAO` / `--name CODE=NAME` — fix an existing row's mapping
     without converting anything (or edit the row in the n8n UI:
-    *Data tables → airline_icons*). `--icao CODE=` clears it.
+    *Data tables → airline_icons*). `--icao CODE=` clears it. Codes typed in
+    capitals there never match a flight; the next run lowercases them.
   - `--all` — re-convert every logo, e.g. after changing `convert_tiles.py`
   - `--mode fin|tight`, `--input DIR` — crop mode / source folder
   - `--dry-run` — report what would change, write nothing
@@ -464,7 +465,7 @@ forward the key.
      `data-cloud.flightradar24.com/zones/fcgi/feed.js` endpoint the
      [FlightRadarAPI](https://pypi.org/project/FlightRadarAPI/) Python/Node
      wrappers call), using its `bounds` parameter. Airborne only
-     (`gnd=0`, `vehicles=0`, `maxage=900`): ground traffic at Changi is most
+     (`gnd=0`, `vehicles=0`, `maxage=90`): ground traffic at Changi is most
      of the box and was filtered out in code anyway.
    - **Merge Position Data** — waits for both, joins them into one item.
 3. **Nearest Aircraft** (Code node) — unions both position lists, de-duplicated
@@ -473,14 +474,15 @@ forward the key.
    fills in coverage gaps, e.g. an aircraft one network's ground receivers
    missed but the other's caught), then haversine-distance-sorts the combined
    pool. It picks one aircraft per cycle: when several are within 8 km
-   (`ROTATION_RADIUS_KM`, genuinely overhead), each cycle advances to the next
-   one by distance (remembered as `lastShownKey` in workflow static data), so a
-   second aircraft isn't hidden behind the closest; when none is that close,
+   (`ROTATION_RADIUS_KM`, genuinely overhead), each cycle shows the one
+   shown least recently (`shownAt` in workflow static data), so no aircraft
+   stays hidden behind the others; when none is that close,
    it shows the single closest one in the search box. Two things override
    that: an aircraft squawking 7500/7600/7700 anywhere in the box is shown
    every cycle until the squawk clears (`emergency: true`; squawk from OpenSky
    index 14 or FR24 field 6), and the optional bearing window
-   (`BEARING_MIN_DEG`/`BEARING_MAX_DEG`) drops everything outside it. Altitude leaves this
+   (`BEARING_MIN_DEG`/`BEARING_MAX_DEG`) drops everything outside it. Positions more than 90 seconds old
+   (`MAX_POSITION_AGE_S`, by the feeds' own clock) are dropped. Altitude leaves this
    node already in feet (`altitudeFt`: OpenSky reports metres, FR24 feet) and
    callsigns trimmed and upper-cased. It also reports a `state`:
    - `AIRCRAFT`: one was picked.
@@ -488,8 +490,8 @@ forward the key.
    - `UPSTREAM_ERROR`: both feeds failed. That's an outage, not an empty sky,
      so the displays and the dedupe/rotation state are left alone.
 4. **Aircraft Found?** / **Sky Empty?** — `AIRCRAFT` carries on; `EMPTY`
-   clears all three displays; `UPSTREAM_ERROR` goes to **Health Alert**,
-   which raises an alert after 10 polls (~5 min) in a row.
+   clears all three displays; `UPSTREAM_ERROR` changes nothing on
+   screen and raises an alert after 10 polls (~5 min) in a row (step 11).
 5. **Lookup Route (adsbdb)** — free lookup at
    [adsbdb.com](https://api.adsbdb.com) resolving callsign -> origin/destination
    airports + airline IATA code. The FR24 side needs no second call: the
@@ -517,6 +519,9 @@ forward the key.
      with adsbdb's own route: when it's the trusted source, or FR24's route
      agrees with it. Otherwise the displays show the ATC callsign (kept as
      `adsbdbCallsignIata` for the log).
+   - adsbdb's airline (used for the logo when FR24 names none) only counts when
+     its route is trusted, or its ICAO code matches FR24's airline or, if FR24
+     has none, the callsign's prefix. Otherwise the generic `00` tail is shown.
    - If only one source has data at all (e.g. adsbdb has no record for a
      private/GA or military/cargo callsign, but FR24 has a filed flight plan
      for it, or vice versa), that source alone is used — confirmed live: a
@@ -558,10 +563,15 @@ forward the key.
     very next poll instead of after the 5-minute backstop. It also keeps
     per-display health in workflow static data (`health.tc001` etc.):
     consecutive failures, the last error, the last successful push and which
-    aircraft it showed. `lastShownKey` is only what was *selected*. The feeds'
+    aircraft it showed. `shownAt` only says what was *selected*. The feeds'
     health is under `health.opensky`, `health.fr24` and `health.upstream`.
-11. **Health Alert** — outputs one item per alert: both feeds down for 10
-    polls, a display failing 10 pushes in a row, or that display recovering.
+11. **Track Health** / **Health Alert** — Health Alert outputs one item per
+    alert, and one more when that problem clears:
+    - both feeds down for 10 polls (~5 min), or one of them for 60 (~30 min)
+    - a display failing 10 pushes in a row
+    - adsbdb, Lookup Icon or a Clear request failing 10 times in a row over at
+      least 30 minutes (counted by **Track Health**)
+
     Each item has `host`, `severity` (`warning`, or `ok` for a recovery),
     `title`, `message`, `source` and `at`. In the templates nothing uses it:
     **connect a notification node** (ntfy, email, Telegram, ...) to its output
@@ -601,7 +611,7 @@ imports inactive by default.
 ├── n8n_aircraft_workflow.local.json  # live workflow copy, real config (gitignored)
 ├── airline_icons.backup.json # export of the airline_icons table (gitignored)
 ├── TC002-PUSH-NOTES.md       # TC002 stock-firmware HTTP push API notes
-└── .env                      # n8n + OpenSky credentials (gitignored, chmod 600)
+└── .env                      # n8n URL and API key (gitignored, chmod 600)
 
 ../TailFin/tailfin/           # source tail logos, <IATA>.webp / <ICAO>.webp (separate folder, not in git)
 ../Mini Flightwall/matrix64_aircraft_workflow.local.json   # must stay identical to the .local.json here

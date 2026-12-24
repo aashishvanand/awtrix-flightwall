@@ -1,5 +1,5 @@
 // Runs one n8n Code node's jsCode outside n8n, for tests.
-// stdin: { code, nodes: { "<node name>": [json, ...] }, input: [json, ...], staticData: {}, http: {} }
+// stdin: { code, nodes: { "<node name>": [json, ...] }, input: [json, ...], staticData: {}, http: {}, prev: "<node name>" }
 // stdout: { result, staticData, requests } or { error }
 const fs = require('fs');
 
@@ -33,7 +33,7 @@ const helpers = {
 };
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-const fn = new AsyncFunction('$', '$input', '$getWorkflowStaticData', spec.code);
-fn.call({ helpers }, $, $input, $getWorkflowStaticData)
+const fn = new AsyncFunction('$', '$input', '$getWorkflowStaticData', '$prevNode', spec.code);
+fn.call({ helpers }, $, $input, $getWorkflowStaticData, { name: spec.prev })
   .then(result => process.stdout.write(JSON.stringify({ result, staticData, requests })))
   .catch(e => process.stdout.write(JSON.stringify({ error: String((e && e.stack) || e) })));

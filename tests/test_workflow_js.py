@@ -22,8 +22,9 @@ def code(filename, node):
     return next(n for n in wf["nodes"] if n["name"] == node)["parameters"]["jsCode"]
 
 
-def run(js, nodes=None, input_=None, static=None, http=None, want_requests=False):
-    spec = {"code": js, "nodes": nodes or {}, "input": input_ or [], "staticData": static or {}, "http": http or {}}
+def run(js, nodes=None, input_=None, static=None, http=None, want_requests=False, prev=None):
+    spec = {"code": js, "nodes": nodes or {}, "input": input_ or [], "staticData": static or {}, "http": http or {},
+            "prev": prev}
     out = subprocess.run(["node", os.path.join(HERE, "run_code_node.js")], input=json.dumps(spec),
                          capture_output=True, text=True, check=True, timeout=30)
     data = json.loads(out.stdout)
@@ -33,16 +34,16 @@ def run(js, nodes=None, input_=None, static=None, http=None, want_requests=False
     return result + (data["requests"],) if want_requests else result
 
 
-def opensky(icao24, callsign, lat, lon, alt_m, squawk=None):
+def opensky(icao24, callsign, lat, lon, alt_m, squawk=None, seen=0):
     # icao24, callsign, country, t_pos, t_contact, lon, lat, baro_alt(m), on_ground, velocity(m/s), track, vrate(m/s),
     # sensors, geo_alt(m), squawk
-    return [icao24, callsign, "X", 0, 0, lon, lat, alt_m, False, 100.0, 0, 5.0, None, alt_m, squawk]
+    return [icao24, callsign, "X", seen, seen, lon, lat, alt_m, False, 100.0, 0, 5.0, None, alt_m, squawk]
 
 
-def fr24(icao24, callsign, lat, lon, alt_ft, frm="", to="", airline="", squawk=""):
+def fr24(icao24, callsign, lat, lon, alt_ft, frm="", to="", airline="", squawk="", seen=""):
     row = [""] * 19
     row[0], row[1], row[2], row[4], row[5], row[14], row[15], row[16] = icao24.upper(), lat, lon, alt_ft, 250, 0, 0, callsign
-    row[6], row[11], row[12], row[18] = squawk, frm, to, airline
+    row[6], row[10], row[11], row[12], row[18] = squawk, seen, frm, to, airline
     return row
 
 
@@ -75,19 +76,71 @@ class NearestAircraft(unittest.TestCase):
         self.assertEqual((out["source"], out["altitudeFt"], out["callsign"]), ("fr24", 3000, "QTR9"))
 
     def test_outage_is_not_empty_sky(self):
-        static = {"tc001Push": {"sig": "s", "at": 1}, "lastShownKey": "abc"}
+        static = {"tc001Push": {"sig": "s", "at": 1}, "shownAt": {"abc": 5}}
         out, sd = self.nearest({"error": "timeout"}, {"error": "timeout"}, static)
-        self.assertEqual((out["found"], out["state"], out["alert"]), (False, "UPSTREAM_ERROR", False))
+        self.assertEqual((out["found"], out["state"], out["alerts"]), (False, "UPSTREAM_ERROR", []))
         self.assertEqual(sd["tc001Push"], {"sig": "s", "at": 1})  # display state untouched
-        self.assertEqual(sd["lastShownKey"], "abc")
+        self.assertEqual(sd["shownAt"], {"abc": 5})
 
     def test_outage_alerts_once_after_ten_polls(self):
         sd, alerts = {}, []
         for _ in range(12):
             out, sd = self.nearest({"error": "x"}, {"error": "x"}, sd)
-            alerts.append(out["alert"])
-        self.assertEqual(alerts.count(True), 1)
-        self.assertTrue(alerts[9])
+            alerts.append(out["alerts"])
+        self.assertEqual([len(a) for a in alerts], [0] * 9 + [1, 0, 0])
+        out, sd = self.nearest({"error": "x"}, fr24_feed(), sd)
+        self.assertEqual([(a["alertSource"], a["alertRecovered"]) for a in out["alerts"]], [("position feeds", True)])
+        self.assertIn("FR24 is answering again", out["alerts"][0]["alertMessage"])
+
+    def test_one_feed_down_alerts_once_and_on_recovery(self):
+        os_ok, fr_ok, down = {"time": 1, "states": None}, fr24_feed(), {"error": "x"}
+        for name, label, bad in (("fr24", "FR24", (os_ok, down)), ("opensky", "OpenSky", (down, fr_ok))):
+            with self.subTest(name):
+                sd = {"health": {name: {"failures": 58}}}
+                seen = []
+                for _ in range(4):  # polls 59 to 62
+                    out, sd = self.nearest(*bad, sd)
+                    seen.append([a["alertSource"] for a in out["alerts"]])
+                self.assertEqual(seen, [[], [label], [], []])
+                out, sd = self.nearest(os_ok, fr_ok, sd)
+                self.assertEqual([(a["alertSource"], a["alertRecovered"]) for a in out["alerts"]], [(label, True)])
+                out, sd = self.nearest(os_ok, fr_ok, sd)
+                self.assertEqual(out["alerts"], [])
+
+    def test_both_down_does_not_add_single_feed_alerts(self):
+        sd = {"health": {"fr24": {"failures": 80}, "opensky": {"failures": 80}, "upstream": {"failures": 80}}}
+        out, _ = self.nearest({"error": "x"}, {"error": "x"}, sd)
+        self.assertEqual(out["alerts"], [])
+
+    def test_old_positions_dropped(self):
+        now = 1_800_000_000
+        old_near, fresh_far = 1.01, 1.05
+        out, _ = self.nearest({"time": now, "states": [opensky("aaa111", "OLD1", old_near, 103.0, 1000, seen=now - 91),
+                                                       opensky("bbb222", "NEW1", fresh_far, 103.0, 1000, seen=now - 89)]},
+                              fr24_feed())
+        self.assertEqual(out["callsign"], "NEW1")
+        # FR24, aged by its own newest row while OpenSky is down...
+        rows = (fr24("aaa111", "OLD1", old_near, 103.0, 3000, squawk="7700", seen=now - 840),
+                fr24("bbb222", "NEW1", fresh_far, 103.0, 3000, seen=now))
+        out, _ = self.nearest({"error": "x"}, fr24_feed(*rows))
+        self.assertEqual((out["callsign"], out["emergency"]), ("NEW1", False))
+        # ...and by OpenSky's time otherwise, so a lone old row is caught too.
+        out, _ = self.nearest({"time": now, "states": None}, fr24_feed(rows[0]))
+        self.assertEqual(out["state"], "EMPTY")
+        # A stale FR24 row's squawk doesn't stick to a fresh OpenSky position.
+        out, _ = self.nearest({"time": now, "states": [opensky("aaa111", "OLD1", 1.01, 103.0, 1000, seen=now)]},
+                              fr24_feed(rows[0]))
+        self.assertEqual((out["callsign"], out["squawk"]), ("OLD1", None))
+
+    def test_rotation_shows_everyone_while_two_swap_places(self):
+        sd, shown = {}, []
+        for i in range(12):
+            a, b = (1.01, 1.02) if i % 2 else (1.02, 1.01)
+            out, sd = self.nearest({"time": 1, "states": [
+                opensky("aaa111", "A1", a, 103.0, 1000), opensky("bbb222", "B1", b, 103.0, 1000),
+                opensky("ccc333", "C1", 1.03, 103.0, 1000)]}, fr24_feed(), sd)
+            shown.append(out["callsign"])
+        self.assertEqual({c: shown.count(c) for c in ("A1", "B1", "C1")}, {"A1": 4, "B1": 4, "C1": 4})
 
     def test_confirmed_empty_clears(self):
         static = {"tc001Push": {"sig": "s", "at": 1}, "pendingPush": {"tc001": {}}}
@@ -164,6 +217,26 @@ class CompareRoutes(unittest.TestCase):
         out = self.compare(self.near_sin, {"response": "unknown callsign"}, fr24_feed())
         self.assertFalse(out["skip"])
 
+    def test_untrusted_record_does_not_pick_the_airline(self):
+        # Near Singapore; adsbdb holds a stale Australian record for the callsign.
+        stale = {"response": {"flightroute": {
+            "callsign_iata": "XX543", "airline": {"iata": "XX", "icao": "XXX"},
+            "origin": {"iata_code": "SYD", "latitude": -33.9, "longitude": 151.2},
+            "destination": {"iata_code": "MEL", "latitude": -37.7, "longitude": 144.8}}}}
+        tgw = {**self.near_sin, "callsign": "TGW543"}
+        feed = fr24_feed(fr24("abc123", "TGW543", 1.3, 103.9, 9000, "SIN", "BKK", "TGW"))
+        out = self.compare(tgw, stale, feed)  # FR24 and adsbdb name different airlines
+        self.assertEqual((out["airlineIcao"], out["airlineIata"]), ("tgw", None))
+        out = self.compare(tgw, stale, fr24_feed())  # nobody else names one
+        self.assertEqual((out["airlineIcao"], out["airlineIata"]), (None, None))
+
+    def test_untrusted_route_keeps_a_confirmed_airline(self):
+        bkk = fr24("abc123", "SIA12", 1.3, 103.9, 9000, "SIN", "BKK", "SIA")
+        out = self.compare(self.near_sin, ADSBDB_SIN_KUL, fr24_feed(bkk))  # same ICAO as FR24
+        self.assertEqual((out["match"], out["airlineIata"]), (False, "sq"))
+        out = self.compare({**self.near_sin, "lat": -30.0, "lon": 140.0}, ADSBDB_SIN_KUL, fr24_feed())
+        self.assertEqual((out["trustedSource"], out["airlineIcao"], out["airlineIata"]), ("none", "sia", "sq"))
+
 
 ICON_ROWS = [{"code": "00", "icao": "", "iata": "", "icon8": "ZZ8", "icon16": "ZZ16"},
              {"code": "sq", "icao": "sia", "iata": "sq", "icon8": "", "icon16": ""}]
@@ -188,6 +261,13 @@ class BuildAndRecordPush(unittest.TestCase):
         icon = next(r for r in out[0]["layout"]["regions"] if r["id"] == "icon")
         self.assertEqual(icon["icon"], "data:image/gif;base64,ZZ16")
         self.assertEqual(out[0]["layout"]["regions"][1]["text"], "SIA12")  # ATC callsign, not adsbdb's
+
+    def test_both_clocks_show_the_same_identifier(self):
+        for iata, want in (("SQ12", "SQ12"), (None, "SIA12")):
+            nodes = {**self.nodes(), "Compare Routes": [{**CMP, "callsignIata": iata}]}
+            tc001 = run(self.build1, nodes)[0][0]["payload"]["text"]
+            tc002 = run(self.build2, nodes)[0][0]["layout"]["regions"][1]["text"]
+            self.assertEqual((tc001, tc002), (f"{want} SIN-KUL", want))
 
     def test_dedupe_committed_only_after_success(self):
         out, sd = run(self.build1, self.nodes())
@@ -376,13 +456,22 @@ class LookupRouteCache(unittest.TestCase):
                          ("SQ12", "SIN", "SIA"))
         self.assertNotIn("elevation", route["origin"])
         out2, _, reqs = self.lookup(static=sd)  # network down now: served from cache
-        self.assertEqual((out2, reqs), (out, []))
+        self.assertEqual((out2, reqs), ({**out, "cached": True}, []))
 
     def test_404_cached_as_unknown(self):
         out, sd, _ = self.lookup({ROUTE_URL: {"status": 404, "body": None}})
         self.assertEqual(out, {"response": "unknown callsign"})
         out, _, reqs = self.lookup(static=sd)
-        self.assertEqual((out, reqs), ({"response": "unknown callsign"}, []))
+        self.assertEqual((out, reqs), ({"response": "unknown callsign", "cached": True}, []))
+
+    def test_aircraft_adsbdb_answers_404_for_is_shown(self):
+        route, _, _ = self.lookup({ROUTE_URL: {"status": 404, "body": None}})
+        nearest = {"callsign": "SIA12", "key": "abc123", "icao24": "abc123", "lat": 1.3, "lon": 103.9}
+        for feed in (fr24_feed(), {"error": "down"}):
+            cmp = run(code(T1, "Compare Routes"), {"Nearest Aircraft": [nearest], "Lookup Route (adsbdb)": [route],
+                                                   "Fetch Nearby States (FR24)": [feed]})[0][0]
+            nodes = {"Nearest Aircraft": [nearest], "Compare Routes": [cmp], "Lookup Icon": ICON_ROWS}
+            self.assertEqual(run(code(T1, "Build Payload"), nodes)[0][0]["payload"]["text"], "SIA12")
 
     def test_network_error_not_cached(self):
         out, sd, _ = self.lookup()
@@ -395,6 +484,62 @@ class LookupRouteCache(unittest.TestCase):
         self.assertEqual(reqs, [ROUTE_URL])  # expired, so fetched again (and failed offline)
         self.assertIn("error", out)
         self.assertNotIn("SIA12", sd["adsbdbRoute"])
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class TrackHealth(unittest.TestCase):
+    js = code(T1, "Track Health")
+    DOWN = {"error": {"message": "connect EHOSTUNREACH"}}
+
+    def track(self, prev, item, static=None):
+        return run(self.js, input_=[item], static=static, prev=prev)
+
+    def test_alert_once_then_recovery(self):
+        for prev, key in (("Lookup Route (adsbdb)", "adsbdb"), ("Lookup Icon", "icons"), ("Clear Clock", "tc001Clear")):
+            with self.subTest(prev):
+                sd = {"health": {key: {"failures": 8, "failingSince": 1}}}
+                counts = []
+                for _ in range(4):
+                    out, sd = self.track(prev, self.DOWN, sd)
+                    counts.append(len(out))
+                self.assertEqual(counts, [0, 1, 0, 0])
+                out, sd = self.track(prev, {}, sd)
+                self.assertTrue(out[0]["alertRecovered"])
+                self.assertEqual(self.track(prev, {}, sd)[0], [])
+
+    def test_short_burst_does_not_alert(self):
+        sd = {}
+        for _ in range(12):  # ten in a row, but within seconds
+            out, sd = self.track("Lookup Icon", self.DOWN, sd)
+            self.assertEqual(out, [])
+        self.assertEqual(sd["health"]["icons"]["failures"], 12)
+
+    def test_cached_route_says_nothing_about_adsbdb(self):
+        static = {"health": {"adsbdb": {"failures": 5, "failingSince": 1}}}
+        _, sd = self.track("Lookup Route (adsbdb)", {"response": "unknown callsign", "cached": True}, static)
+        self.assertEqual(sd["health"]["adsbdb"]["failures"], 5)
+
+    def test_clearing_an_already_cleared_clock_is_fine(self):
+        for err in ({"message": "404 - not found"}, {"message": "x", "httpCode": "404"},
+                    {"message": "Request failed with status code 404"}):
+            _, sd = self.track("Clear Clock", {"error": err})
+            self.assertEqual(sd["health"]["tc001Clear"]["failures"], 0)
+
+    def test_feed_alerts_reach_health_alert(self):
+        alert = {"alert": True, "alertSource": "FR24", "alertMessage": "m"}
+        out, _ = self.track("Nearest Aircraft", {"found": True, "alerts": [alert]})
+        self.assertEqual(out, [alert])
+        self.assertEqual(run(code(T1, "Health Alert"), input_=out)[0][0]["source"], "FR24")
+        self.assertEqual(self.track("Nearest Aircraft", {"found": True, "alerts": []})[0], [])
+
+    def test_wired_in_both_templates(self):
+        for filename, clear in ((T1, "Clear Clock"), (T2, "Clear Clock 2 (TC002)")):
+            with open(os.path.join(ROOT, filename), encoding="utf-8") as f:
+                conns = json.load(f)["connections"]
+            for src in ("Nearest Aircraft", "Lookup Route (adsbdb)", "Lookup Icon", clear):
+                self.assertIn("Track Health", [c["node"] for c in conns[src]["main"][0]], (filename, src))
+            self.assertEqual(conns["Track Health"]["main"][0][0]["node"], "Health Alert")
+            self.assertIn(f"'{clear}'", code(filename, "Track Health"))
 
 
 @unittest.skipUnless(shutil.which("node") and os.path.exists(os.path.join(ROOT, LIVE)),
